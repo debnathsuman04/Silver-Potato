@@ -204,11 +204,11 @@
 
       <!-- Right Card: Smoky Translucent Telemetry Card -->
       <rect x="858" y="218" width="346" height="114" rx="12" fill="url(#cardGlass)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.2"/>
-      <text x="872" y="242" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700">Bakshirhat, West Bengal, India</text>
-      <text x="872" y="261" fill="#DCE4F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">8QX7+6H8, NH-17 Bypass Rd, Cooch Behar</text>
-      <text x="872" y="276" fill="#DCE4F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">West Bengal 736131, India</text>
-      <text x="872" y="294" fill="#F1F5F9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">Lat 26.322814°  Long 89.706412°</text>
-      <text x="872" y="310" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5">Tuesday, 29/12/2026 04:45 PM GMT +05:30</text>
+      <text x="872" y="242" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700">Emerald Ridge, Oregon, USA</text>
+      <text x="872" y="261" fill="#DCE4F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">84QX+4M2, 240 Pinecrest Trail, Summit District</text>
+      <text x="872" y="276" fill="#DCE4F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Cedar Valley 97701, USA</text>
+      <text x="872" y="294" fill="#F1F5F9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="600">Lat 44.102840°  Long -121.314920°</text>
+      <text x="872" y="310" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5">Tuesday, 29/12/2026 04:45 PM GMT -08:00</text>
       <text x="872" y="324" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10.5">Note : Captured by GeoStamp</text>
     </g>
 

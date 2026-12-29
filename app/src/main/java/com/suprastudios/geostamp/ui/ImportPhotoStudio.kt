@@ -80,7 +80,7 @@ fun ImportPhotoStudio(
     imageUri: Uri,
     baseMetadata: StampMetadata,
     recentPlaces: List<String>,
-    onSaved: (Uri, String) -> Unit,
+    onSaved: (Uri, String, String) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -371,7 +371,7 @@ fun ImportPhotoStudio(
                 value = placeText,
                 onValueChange = { placeText = it.take(80) },
                 label = { Text("City / Place Title") },
-                placeholder = { Text("e.g., Bakshirhat, West Bengal, India 🇮🇳", color = Color(0xFF667080)) },
+                placeholder = { Text("e.g., Emerald Ridge, Oregon, USA", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
@@ -596,7 +596,8 @@ fun ImportPhotoStudio(
                                 "Saved GPS photo (${result.sizeKb} KB$aiTag)",
                                 Toast.LENGTH_LONG
                             ).show()
-                            onSaved(result.uri, finalMeta.placeName)
+                            val outMime = if (finalMeta.losslessPng && finalMeta.targetSizeKb == null) "image/png" else "image/jpeg"
+                            onSaved(result.uri, finalMeta.placeName, outMime)
                         } else {
                             errorMsg = "Could not save photo. Try another image."
                         }

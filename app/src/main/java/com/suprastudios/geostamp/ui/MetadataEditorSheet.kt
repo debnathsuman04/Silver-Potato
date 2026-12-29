@@ -172,7 +172,7 @@ fun MetadataEditorSheet(
                     userEditedPlace = it.isNotBlank()
                 },
                 label = { Text("City / Place Title") },
-                placeholder = { Text("e.g., Bakshirhat, West Bengal, India 🇮🇳", color = Color(0xFF667080)) },
+                placeholder = { Text("e.g., Emerald Ridge, Oregon, USA", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
@@ -185,7 +185,7 @@ fun MetadataEditorSheet(
                     userEditedPlace = it.isNotBlank() || placeText.isNotBlank()
                 },
                 label = { Text("Full Street Address & PIN (optional, 2 lines)") },
-                placeholder = { Text("e.g., Road Name, Locality, State 736131, India", color = Color(0xFF667080)) },
+                placeholder = { Text("e.g., 240 Pinecrest Trail, Cedar Valley 97701", color = Color(0xFF667080)) },
                 maxLines = 2,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
