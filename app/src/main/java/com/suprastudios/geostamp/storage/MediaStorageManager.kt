@@ -234,22 +234,11 @@ object MediaStorageManager {
             upright.copy(Bitmap.Config.ARGB_8888, true)
         }
         try {
-            var aiLabel: String? = null
-            if (meta.aiEnhanceEnabled && maxOf(mutable.width, mutable.height) <= 4608) {
-                val profile = AiQualityEngine.analyzeScene(context, mutable, null)
-                val enhanced = Bitmap.createBitmap(mutable.width, mutable.height, Bitmap.Config.ARGB_8888)
-                val ok = VisionBridge.processAiEnhance(
-                    src = mutable,
-                    dst = enhanced,
-                    clarityStrength = profile.clarityStrength * 0.75f,
-                    claheStrength = profile.claheStrength * 0.85f,
-                    denoiseStrength = profile.denoiseStrength * 0.65f
-                )
-                if (ok >= 0f) {
-                    Canvas(mutable).drawBitmap(enhanced, 0f, 0f, null)
-                    aiLabel = profile.sceneLabel
-                }
-                enhanced.recycle()
+            // Run fast LiteRT on-device scene classification (<15ms); heavy CLAHE/Lanczos runs on Smart-KB exports
+            val aiLabel = if (meta.aiEnhanceEnabled) {
+                AiQualityEngine.analyzeScene(context, mutable, null).sceneLabel
+            } else {
+                null
             }
 
             val canvas = Canvas(mutable)
@@ -259,7 +248,7 @@ object MediaStorageManager {
             if (isPng) {
                 mutable.compress(Bitmap.CompressFormat.PNG, 100, outStream)
             } else {
-                mutable.compress(Bitmap.CompressFormat.JPEG, 98, outStream)
+                mutable.compress(Bitmap.CompressFormat.JPEG, 94, outStream)
             }
             val bytes = outStream.toByteArray()
             val uri = saveImageBytesWithExif(

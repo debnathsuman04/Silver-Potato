@@ -128,7 +128,8 @@ data class StampMetadata(
         val addr = fullAddress.trim()
         val plus = plusCode()
         if (addr.isNotEmpty()) {
-            return if (plus.isNotEmpty() && !addr.startsWith(plus, ignoreCase = true)) {
+            val hasLeadingPlusCode = PLUS_CODE_PREFIX_REGEX.containsMatchIn(addr)
+            return if (plus.isNotEmpty() && !hasLeadingPlusCode && !addr.startsWith(plus, ignoreCase = true)) {
                 "$plus $addr"
             } else {
                 addr
@@ -155,6 +156,8 @@ data class StampMetadata(
     }
 
     companion object {
+        private val PLUS_CODE_PREFIX_REGEX = Regex("^[23456789CFGHJMPQRVWX]{4,8}\\+[23456789CFGHJMPQRVWX]{2,3}\\b", RegexOption.IGNORE_CASE)
+
         fun sanitizePlaceName(raw: String): String {
             return raw.replace(Regex("[\\p{Cntrl}]"), " ")
                 .replace(Regex("\\s+"), " ")

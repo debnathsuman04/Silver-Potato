@@ -693,7 +693,7 @@ fun StampSettingsSheet(
             )
 
             Text(
-                text = "GeoStamp v2.0.0 · LiteRT AI + C++17 Vision · Volume = Shutter · SuPra Studios",
+                text = "GeoStamp v2.0.1 · LiteRT AI + C++17 Vision · Volume = Shutter · SuPra Studios",
                 color = Color(0xFF6B7382),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace

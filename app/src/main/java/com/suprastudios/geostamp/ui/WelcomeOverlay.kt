@@ -87,7 +87,7 @@ fun WelcomeOverlay(onFinished: () -> Unit) {
             textOffsetY.animateTo(0f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
         }
         delay(860)
-        statusText = "OFFLINE ENGINE READY"
+        statusText = "LITERT AI · GPS ENGINE READY"
         delay(780)
         screenAlpha.animateTo(0f, tween(durationMillis = 300))
         onFinished()

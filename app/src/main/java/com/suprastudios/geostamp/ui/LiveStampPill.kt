@@ -73,7 +73,7 @@ private fun SplitDualLiveCard(
             meta = meta,
             mapBitmap = mapBitmap,
             modifier = Modifier
-                .width(88.dp)
+                .width(78.dp)
                 .fillMaxHeight()
         )
 
@@ -85,7 +85,7 @@ private fun SplitDualLiveCard(
                 .clip(shape)
                 .background(Color(0xB80C0F14))
                 .border(1.dp, Color(0x34FFFFFF), shape)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 9.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(1.6.dp)
         ) {
             Row(
@@ -96,7 +96,7 @@ private fun SplitDualLiveCard(
                 Text(
                     text = meta.displayPlace(),
                     color = Color.White,
-                    fontSize = 14.sp,
+                    fontSize = 12.8.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

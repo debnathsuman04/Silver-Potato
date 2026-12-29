@@ -2,6 +2,14 @@
 
 All notable changes to **GeoStamp** are documented here.
 
+## [2.0.1] - 2026-12-29
+### Fixed
+- **Duplicate Plus Code Removed**: Auto-detects existing local/global Plus Codes returned by Android `Geocoder` before prepending a Plus Code.
+- **Instant Full-Res Photo Save (~1s)**: Kept LiteRT on-device scene classification on full-res captures while keeping JPEG quality at 94 (~2–3 MB) and running heavy C++17 CLAHE/Lanczos-3 passes on Smart-KB target exports, plus added a live saving indicator on the Gallery thumbnail button.
+- **Gimbal-Lock-Free Horizon Spirit Level**: Switched camera roll computation from `getOrientation()` to gravity/accelerometer `atan2(gx, gy)` remapped across portrait & landscape — snaps accurately to 0.0° green when held upright.
+- **Portrait Live Title + Flag Fit**: Tuned portrait `LiveStampPill` typography and map width so `City, State, Country 🇮🇳` displays cleanly without truncation.
+- **Welcome Subtitle Sync**: Updated splash status to `LITERT AI · GPS ENGINE READY`.
+
 ## [2.0.0] - 2026-12-29
 ### Added
 - **On-Device LiteRT 1.4.1 AI Quality Engine**: Bundled 16 KB-aligned Google LiteRT runtime + `geostamp_scene_ai.tflite` neural network paired with an upgraded C++17 native vision engine (`libgeostamp_vision.so`: 16-feature perceptual extractor, 8×8 tile CLAHE-lite local shadow/contrast lift, separable Lanczos-3 resampling, and bilateral-gated edge clarity & flat-area micro-denoise) for razor-sharp low-KB and full-res exports.

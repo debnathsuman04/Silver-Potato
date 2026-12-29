@@ -95,6 +95,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -1164,6 +1165,7 @@ private fun GeoStampApp(
                 GalleryOrPauseButton(
                     isRecording = isRecording,
                     isPaused = isPaused,
+                    isSaving = isCapturingPhoto,
                     thumb = lastSavedThumb,
                     onPauseResume = { if (isPaused) activeRecording?.resume() else activeRecording?.pause() },
                     onOpenGallery = openGallery
@@ -1280,6 +1282,7 @@ private fun GeoStampApp(
                     GalleryOrPauseButton(
                         isRecording = isRecording,
                         isPaused = isPaused,
+                        isSaving = isCapturingPhoto,
                         thumb = lastSavedThumb,
                         onPauseResume = { if (isPaused) activeRecording?.resume() else activeRecording?.pause() },
                         onOpenGallery = openGallery
@@ -1392,10 +1395,28 @@ private fun ShutterButton(
 private fun GalleryOrPauseButton(
     isRecording: Boolean,
     isPaused: Boolean,
+    isSaving: Boolean,
     thumb: Bitmap?,
     onPauseResume: () -> Unit,
     onOpenGallery: () -> Unit
 ) {
+    if (isSaving && !isRecording) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color(0xB4181B22))
+                .border(1.dp, Color(0x38FFFFFF), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(
+                color = Color(0xFFE84A27),
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        return
+    }
     if (isRecording) {
         IconButton(
             onClick = onPauseResume,

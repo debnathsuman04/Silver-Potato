@@ -16,6 +16,8 @@ import android.os.Looper
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.sqrt
 
 class OfflineLocationController(
     private val context: Context,
@@ -27,6 +29,9 @@ class OfflineLocationController(
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private var smoothedRoll = 0f
 
     private var listeningLocation = false
     private var listeningCompass = false
@@ -83,10 +88,24 @@ class OfflineLocationController(
                     lastBearingSent = deg
                     onBearingUpdate(deg)
                 }
-                val roll = Math.toDegrees(orientation[2].toDouble()).toFloat().coerceIn(-45f, 45f)
-                if (abs(roll - lastRollSent) >= 0.4f) {
-                    lastRollSent = roll
-                    onRollUpdate(roll)
+            } else if (event.sensor.type == Sensor.TYPE_GRAVITY || event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                val gx = event.values[0]
+                val gy = event.values[1]
+                val gz = event.values[2]
+                // Only compute camera horizon roll when phone is held upright (not lying flat face-up/down)
+                val inPlane = sqrt((gx * gx + gy * gy).toDouble()).toFloat()
+                if (inPlane > 2.5f && abs(gz) < 9.2f) {
+                    val rawRoll = when (displayRotation) {
+                        Surface.ROTATION_90 -> Math.toDegrees(atan2((-gy).toDouble(), gx.toDouble())).toFloat()
+                        Surface.ROTATION_270 -> Math.toDegrees(atan2(gy.toDouble(), (-gx).toDouble())).toFloat()
+                        Surface.ROTATION_180 -> Math.toDegrees(atan2((-gx).toDouble(), (-gy).toDouble())).toFloat()
+                        else -> Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
+                    }.coerceIn(-45f, 45f)
+                    smoothedRoll = smoothedRoll * 0.72f + rawRoll * 0.28f
+                    if (abs(smoothedRoll - lastRollSent) >= 0.3f) {
+                        lastRollSent = smoothedRoll
+                        onRollUpdate(smoothedRoll)
+                    }
                 }
             }
         }
@@ -183,9 +202,9 @@ class OfflineLocationController(
         }
 
         val sm = sensorManager
-        val rs = rotationSensor
-        if (!listeningCompass && sm != null && rs != null) {
-            sm.registerListener(sensorListener, rs, SensorManager.SENSOR_DELAY_UI)
+        if (!listeningCompass && sm != null) {
+            rotationSensor?.let { sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI) }
+            gravitySensor?.let { sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI) }
             listeningCompass = true
         }
     }
