@@ -74,7 +74,7 @@ jobs:
 
           mkdir -p /tmp/apk_check && unzip -qo "$APK_PATH" "lib/*" -d /tmp/apk_check
           OBJDUMP=$(find $ANDROID_HOME/ndk/27.2.12479018 -name llvm-objdump | head -n 1)
-          for so in $(find /tmp/apk_check -name "libgeostamp_shield.so"); do
+          for so in $(find /tmp/apk_check -name "libgeostamp_*.so"); do
             echo "Checking 16 KB alignment on $so:"
             $OBJDUMP -p "$so" | grep LOAD
             if ! $OBJDUMP -p "$so" | grep LOAD | grep -q "2\*\*14"; then
@@ -87,5 +87,5 @@ jobs:
       - name: Upload GeoStamp APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GeoStamp-v1.1.0-release-apk
+          name: GeoStamp-v1.2.0-release-apk
           path: app/build/outputs/apk/release/*.apk

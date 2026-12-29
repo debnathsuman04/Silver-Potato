@@ -12,7 +12,13 @@ class PrefsStore(context: Context) {
         val fmt = CoordFormat.entries.firstOrNull { it.name == fmtName } ?: CoordFormat.DECIMAL
         val savedPlace = prefs.getString("last_place", "") ?: ""
         val savedNote = prefs.getString("project_note", "") ?: ""
+        val hasCachedFix = prefs.getBoolean("has_cached_fix", false)
+        val cachedLat = java.lang.Double.longBitsToDouble(prefs.getLong("cached_lat", 0L))
+        val cachedLon = java.lang.Double.longBitsToDouble(prefs.getLong("cached_lon", 0L))
         return StampMetadata(
+            latitude = if (hasCachedFix) cachedLat else 0.0,
+            longitude = if (hasCachedFix) cachedLon else 0.0,
+            hasFix = hasCachedFix,
             placeName = savedPlace,
             projectNote = savedNote,
             coordFormat = fmt,
@@ -46,6 +52,15 @@ class PrefsStore(context: Context) {
             .putBoolean("show_horizon", meta.showHorizonLevel)
             .putBoolean("antibanding_50hz", meta.antibanding50Hz)
             .putInt("target_size_kb", meta.targetSizeKb ?: 0)
+            .apply()
+    }
+
+    fun saveLastFix(lat: Double, lon: Double) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        prefs.edit()
+            .putBoolean("has_cached_fix", true)
+            .putLong("cached_lat", java.lang.Double.doubleToRawLongBits(lat))
+            .putLong("cached_lon", java.lang.Double.doubleToRawLongBits(lon))
             .apply()
     }
 

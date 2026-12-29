@@ -9,12 +9,15 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import kotlin.math.abs
 
 class OfflineLocationController(
-    context: Context,
+    private val context: Context,
     private val onLocationUpdate: (Location) -> Unit,
     private val onBearingUpdate: (Float) -> Unit,
     private val onRollUpdate: (Float) -> Unit
@@ -25,6 +28,7 @@ class OfflineLocationController(
 
     private var listeningLocation = false
     private var listeningCompass = false
+    private var currentSignal: CancellationSignal? = null
     private val rotMatrix = FloatArray(9)
     private val orientation = FloatArray(3)
     private var lastBearingSent = -999f
@@ -65,32 +69,73 @@ class OfflineLocationController(
         val lm = locationManager
         if (hasLocationPermission && !listeningLocation && lm != null) {
             try {
-                val lastGps = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
-                val lastNet = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
-                val bestLast = when {
-                    lastGps != null && lastNet != null -> if (lastGps.time >= lastNet.time) lastGps else lastNet
-                    lastGps != null -> lastGps
-                    else -> lastNet
+                // 1. Check all providers for the freshest cached fix immediately (instant indoor lock!)
+                val candidateProviders = buildList {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+                    add(LocationManager.GPS_PROVIDER)
+                    add(LocationManager.NETWORK_PROVIDER)
+                    add(LocationManager.PASSIVE_PROVIDER)
                 }
+                val bestLast = candidateProviders
+                    .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+                    .maxByOrNull { it.time }
                 if (bestLast != null) onLocationUpdate(bestLast)
 
+                // 2. Request immediate one-shot current location on API 30+ (fast Fused/Network indoor lock)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val fastProvider = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        lm.allProviders.contains(LocationManager.FUSED_PROVIDER)
+                    ) {
+                        LocationManager.FUSED_PROVIDER
+                    } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        LocationManager.NETWORK_PROVIDER
+                    } else {
+                        LocationManager.GPS_PROVIDER
+                    }
+                    val sig = CancellationSignal()
+                    currentSignal = sig
+                    runCatching {
+                        lm.getCurrentLocation(fastProvider, sig, ContextCompat.getMainExecutor(context)) { loc ->
+                            if (loc != null) onLocationUpdate(loc)
+                        }
+                    }
+                }
+
+                // 3. Continuous updates across Fused (API 31+), GPS, and Network
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    lm.allProviders.contains(LocationManager.FUSED_PROVIDER)
+                ) {
+                    runCatching {
+                        lm.requestLocationUpdates(
+                            LocationManager.FUSED_PROVIDER,
+                            1000L,
+                            0.5f,
+                            locationListener,
+                            Looper.getMainLooper()
+                        )
+                    }
+                }
                 if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        1000L,
-                        0.5f,
-                        locationListener,
-                        Looper.getMainLooper()
-                    )
+                    runCatching {
+                        lm.requestLocationUpdates(
+                            LocationManager.GPS_PROVIDER,
+                            1000L,
+                            0.5f,
+                            locationListener,
+                            Looper.getMainLooper()
+                        )
+                    }
                 }
                 if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    lm.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER,
-                        2500L,
-                        2f,
-                        locationListener,
-                        Looper.getMainLooper()
-                    )
+                    runCatching {
+                        lm.requestLocationUpdates(
+                            LocationManager.NETWORK_PROVIDER,
+                            2000L,
+                            1f,
+                            locationListener,
+                            Looper.getMainLooper()
+                        )
+                    }
                 }
                 listeningLocation = true
             } catch (_: SecurityException) {
@@ -109,6 +154,8 @@ class OfflineLocationController(
     }
 
     fun stop() {
+        runCatching { currentSignal?.cancel() }
+        currentSignal = null
         val lm = locationManager
         if (listeningLocation && lm != null) {
             runCatching { lm.removeUpdates(locationListener) }

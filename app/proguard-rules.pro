@@ -32,3 +32,7 @@
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
 -dontwarn com.google.j2objc.annotations.*
 -dontwarn javax.annotation.**
+
+-keep class com.suprastudios.geostamp.storage.VisionBridge {
+    native <methods>;
+}

@@ -83,15 +83,17 @@ data class StampMetadata(
 
     fun formattedDateTime(): String {
         val tz = TimeZone.getDefault()
-        val sdf = SimpleDateFormat("EEE, dd MMM yyyy hh:mm:ss a", Locale.US)
+        val sdf = SimpleDateFormat("EEEE, dd/MM/yyyy hh:mm a", Locale.US)
         sdf.timeZone = tz
         val offsetMs = tz.getOffset(effectiveTimestampMs())
         val sign = if (offsetMs >= 0) "+" else "-"
         val totalMin = abs(offsetMs) / 60000
         val hrs = totalMin / 60
         val mins = totalMin % 60
-        return "${sdf.format(Date(effectiveTimestampMs()))} GMT$sign${"%02d:%02d".format(Locale.US, hrs, mins)}"
+        return "${sdf.format(Date(effectiveTimestampMs()))} GMT $sign${"%02d:%02d".format(Locale.US, hrs, mins)}"
     }
+
+    fun plusCode(): String = encodePlusCode(latitude, longitude)
 
     fun formattedExifDateTime(): String {
         val sdf = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)

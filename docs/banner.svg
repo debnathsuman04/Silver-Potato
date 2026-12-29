@@ -24,7 +24,7 @@
 
   <text x="292" y="142" fill="#F4F4F0" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="60" font-weight="700" letter-spacing="-1.5">GeoStamp</text>
   <rect x="602" y="106" width="84" height="30" rx="8" fill="#E84A27"/>
-  <text x="644" y="126" text-anchor="middle" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">v1.1.0</text>
+  <text x="644" y="126" text-anchor="middle" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">v1.2.0</text>
 
   <text x="294" y="182" fill="#B5BDCB" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="400">Offline-First Android GPS Camera &amp; Field Tagging Studio</text>
   <text x="294" y="218" fill="#7D8798" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" letter-spacing="1.8">ZERO INTERNET · ZERO ADS · 16 KB ALIGNED · SUPRA STUDIOS</text>

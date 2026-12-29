@@ -461,7 +461,7 @@ fun StampSettingsSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = style.label.replace("GPS ", ""),
+                            text = when (style) { StampStyle.STANDARD_PILL -> "GPS Pill"; StampStyle.EDITORIAL_STRIP -> "Editorial"; StampStyle.COMPACT_CORNER -> "Compact" },
                             color = if (selected) Color.White else Color(0xFFB8C0CE),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
@@ -564,7 +564,7 @@ fun StampSettingsSheet(
             )
 
             Text(
-                text = "GeoStamp v1.1.0 · Volume Keys = Shutter · 100% Offline · SuPra Studios",
+                text = "GeoStamp v1.2.0 · Volume Keys = Shutter · 100% Offline · SuPra Studios",
                 color = Color(0xFF6B7382),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace
@@ -633,7 +633,7 @@ fun SmartFileSizeSelector(
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = "Smart Quality",
+                text = "Native Lanczos-3",
                 color = Color(0xFF34D399),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace,
@@ -655,33 +655,34 @@ fun SmartFileSizeSelector(
             Triple<String, Int?, Boolean>("Custom", -1, true)
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            presets.forEach { (label, kb, customFlag) ->
-                val selected = if (customFlag) isCustomMode else (!isCustomMode && targetSizeKb == kb)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (selected) Color(0xFFE84A27) else Color(0xFF232832))
-                        .border(
-                            1.dp,
-                            if (selected) Color(0xFFE84A27) else Color(0xFF323946),
-                            RoundedCornerShape(9.dp)
+        presets.chunked(3).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowItems.forEach { (label, kb, customFlag) ->
+                    val selected = if (customFlag) isCustomMode else (!isCustomMode && targetSizeKb == kb)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (selected) Color(0xFFE84A27) else Color(0xFF232832))
+                            .border(
+                                1.dp,
+                                if (selected) Color(0xFFE84A27) else Color(0xFF323946),
+                                RoundedCornerShape(9.dp)
+                            )
+                            .clickable { onSelectPreset(if (customFlag) null else kb, customFlag) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color(0xFFC5CCD8),
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         )
-                        .clickable { onSelectPreset(if (customFlag) null else kb, customFlag) }
-                        .padding(horizontal = 11.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) Color.White else Color(0xFFC5CCD8),
-                        fontSize = 11.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    )
+                    }
                 }
             }
         }

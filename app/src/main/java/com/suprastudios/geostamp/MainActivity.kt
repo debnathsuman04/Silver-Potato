@@ -14,6 +14,8 @@ import android.os.HandlerThread
 import android.provider.MediaStore
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.view.ScaleGestureDetector
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -266,15 +268,18 @@ private fun GeoStampApp(
         hasAudioPermission = grants[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission
     }
 
-    LaunchedEffect(Unit) {
-        val needed = mutableListOf<String>()
-        if (!hasCameraPermission) needed.add(Manifest.permission.CAMERA)
-        if (!hasLocationPermission) {
-            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
-            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    // Request runtime permissions AFTER the welcome animation finishes so it plays unobstructed
+    LaunchedEffect(showWelcome) {
+        if (!showWelcome) {
+            val needed = mutableListOf<String>()
+            if (!hasCameraPermission) needed.add(Manifest.permission.CAMERA)
+            if (!hasLocationPermission) {
+                needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            if (!hasAudioPermission) needed.add(Manifest.permission.RECORD_AUDIO)
+            if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
         }
-        if (!hasAudioPermission) needed.add(Manifest.permission.RECORD_AUDIO)
-        if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
     }
 
     var clockTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -301,6 +306,7 @@ private fun GeoStampApp(
         OfflineLocationController(
             context = context,
             onLocationUpdate = { loc ->
+                prefs.saveLastFix(loc.latitude, loc.longitude)
                 if (liveMetaRef.get().sourceMode == CoordSourceMode.LIVE) {
                     metadata = metadata.copy(
                         latitude = loc.latitude,
@@ -325,6 +331,7 @@ private fun GeoStampApp(
         onDispose { locationController.stop() }
     }
 
+
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
     var rearLenses by remember { mutableStateOf(listOf(LensOption("back_1x", "1×", false, 1.0f))) }
@@ -332,8 +339,32 @@ private fun GeoStampApp(
     var isFrontSelected by remember { mutableStateOf(false) }
     var selectedRearLens by remember { mutableStateOf(LensOption("back_1x", "1×", false, 1.0f)) }
 
+    var deviceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+
+    // Real-time physical screen orientation listener (portrait / landscape / reverse-landscape)
+    // Keeps CameraX Photo & Video output orientation + GPS stamp 100% upright when tilted sideways
+    DisposableEffect(context) {
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val nextRot = when (orientation) {
+                    in 45..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..314 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                if (nextRot != deviceRotation) {
+                    deviceRotation = nextRot
+                    imageCapture?.targetRotation = nextRot
+                    videoCapture?.targetRotation = nextRot
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onDispose { listener.disable() }
+    }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
@@ -450,6 +481,7 @@ private fun GeoStampApp(
                 .setJpegQuality(100)
                 .setResolutionSelector(resSelector)
                 .setFlashMode(flashMode)
+                .setTargetRotation(deviceRotation)
             Camera2Interop.Extender(imgBuilder)
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, antibandMode)
             val imgCap = imgBuilder.build()
@@ -485,7 +517,7 @@ private fun GeoStampApp(
                 val recorder = Recorder.Builder()
                     .setQualitySelector(selector)
                     .build()
-                VideoCapture.withOutput(recorder)
+                VideoCapture.withOutput(recorder).apply { targetRotation = deviceRotation }
             }
             videoCapture = vidCap
 
