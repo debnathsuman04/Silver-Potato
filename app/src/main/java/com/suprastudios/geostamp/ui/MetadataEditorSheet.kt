@@ -2,6 +2,7 @@ package com.suprastudios.geostamp.ui
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,10 +33,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,10 +50,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suprastudios.geostamp.location.OnlineGeoHelper
 import com.suprastudios.geostamp.model.CoordFormat
 import com.suprastudios.geostamp.model.CoordSourceMode
+import com.suprastudios.geostamp.model.MapTileMode
 import com.suprastudios.geostamp.model.StampMetadata
 import com.suprastudios.geostamp.model.StampStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
 
@@ -61,7 +71,9 @@ fun MetadataEditorSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
 
     var sourceMode by remember { mutableStateOf(current.sourceMode) }
     var latText by remember { mutableStateOf(String.format(Locale.US, "%.6f", current.latitude)) }
@@ -70,6 +82,8 @@ fun MetadataEditorSheet(
         mutableStateOf(current.altitudeMeters?.let { String.format(Locale.US, "%.1f", it) } ?: "")
     }
     var placeText by remember { mutableStateOf(current.placeName) }
+    var addressText by remember { mutableStateOf(current.fullAddress) }
+    var userEditedPlace by remember { mutableStateOf(current.userEditedPlace) }
     var noteText by remember { mutableStateOf(current.projectNote) }
     var useCustomTime by remember { mutableStateOf(current.useCustomTime) }
     var customTs by remember { mutableLongStateOf(current.effectiveTimestampMs()) }
@@ -78,7 +92,14 @@ fun MetadataEditorSheet(
     var isCustomSizeMode by remember {
         mutableStateOf(current.targetSizeKb != null && current.targetSizeKb !in listOf(1024, 500, 200, 100))
     }
+    var isGeocoding by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isCustomSizeMode) {
+        if (isCustomSizeMode) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = Color(0xFFE84A27),
@@ -99,7 +120,9 @@ fun MetadataEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -125,7 +148,10 @@ fun MetadataEditorSheet(
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) Color(0xFFE84A27) else Color(0xFF1D2128))
-                            .clickable { sourceMode = mode }
+                            .clickable {
+                                sourceMode = mode
+                                if (mode == CoordSourceMode.LIVE) userEditedPlace = false
+                            }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -141,13 +167,64 @@ fun MetadataEditorSheet(
 
             OutlinedTextField(
                 value = placeText,
-                onValueChange = { placeText = it.take(80) },
-                label = { Text("Place Name / Address") },
-                placeholder = { Text("e.g., Bakshirhat, West Bengal", color = Color(0xFF667080)) },
+                onValueChange = {
+                    placeText = it.take(80)
+                    userEditedPlace = it.isNotBlank()
+                },
+                label = { Text("City / Place Title") },
+                placeholder = { Text("e.g., Bakshirhat, West Bengal, India 🇮🇳", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            OutlinedTextField(
+                value = addressText,
+                onValueChange = {
+                    addressText = it.take(180)
+                    userEditedPlace = it.isNotBlank() || placeText.isNotBlank()
+                },
+                label = { Text("Full Street Address & PIN (optional, 2 lines)") },
+                placeholder = { Text("e.g., Road Name, Locality, State 736131, India", color = Color(0xFF667080)) },
+                maxLines = 2,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (current.enableOnlineMaps) {
+                OutlinedButton(
+                    enabled = !isGeocoding,
+                    onClick = {
+                        val pLat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0)
+                        val pLon = StampMetadata.parseSafeDouble(lonText, -180.0, 180.0)
+                        if (pLat == null || pLon == null || (pLat == 0.0 && pLon == 0.0)) {
+                            Toast.makeText(context, "Enter valid coordinates first", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        isGeocoding = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                OnlineGeoHelper.reverseGeocode(context, pLat, pLon, onlineAllowed = true)
+                            }
+                            isGeocoding = false
+                            if (res != null) {
+                                placeText = res.title
+                                addressText = res.fullAddress
+                                userEditedPlace = false
+                            } else {
+                                Toast.makeText(context, "Could not fetch address (offline or unavailable)", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isGeocoding) "Looking up address..." else "Auto-Fill Address from Coordinates",
+                        color = Color(0xFF60A5FA),
+                        fontSize = 12.sp
+                    )
+                }
+            }
 
             if (recentPlaces.isNotEmpty()) {
                 Row(
@@ -162,7 +239,10 @@ fun MetadataEditorSheet(
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(Color(0xFF1C2027))
                                 .border(1.dp, Color(0xFF2D333D), RoundedCornerShape(18.dp))
-                                .clickable { placeText = saved }
+                                .clickable {
+                                    placeText = saved
+                                    userEditedPlace = true
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(text = saved, color = Color(0xFFD6DCE6), fontSize = 11.5.sp)
@@ -174,7 +254,7 @@ fun MetadataEditorSheet(
             OutlinedTextField(
                 value = noteText,
                 onValueChange = { noteText = it.take(60) },
-                label = { Text("Project / Site Note (optional)") },
+                label = { Text("Note Line (optional)") },
                 placeholder = { Text("e.g., Site #04 · North Boundary", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
@@ -336,6 +416,7 @@ fun MetadataEditorSheet(
             Button(
                 onClick = {
                     val cleanPlace = StampMetadata.sanitizePlaceName(placeText)
+                    val cleanAddr = StampMetadata.sanitizeAddress(addressText)
                     val cleanNote = StampMetadata.sanitizePlaceName(noteText).take(60)
                     if (sourceMode == CoordSourceMode.MANUAL) {
                         val parsedLat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0)
@@ -354,6 +435,8 @@ fun MetadataEditorSheet(
                                 altitudeMeters = parsedAlt,
                                 accuracyMeters = null,
                                 placeName = cleanPlace,
+                                fullAddress = cleanAddr,
+                                userEditedPlace = userEditedPlace,
                                 projectNote = cleanNote,
                                 useCustomTime = useCustomTime,
                                 customTimestampMs = customTs,
@@ -365,6 +448,8 @@ fun MetadataEditorSheet(
                             current.copy(
                                 sourceMode = sourceMode,
                                 placeName = cleanPlace,
+                                fullAddress = cleanAddr,
+                                userEditedPlace = userEditedPlace,
                                 projectNote = cleanNote,
                                 useCustomTime = useCustomTime,
                                 customTimestampMs = customTs,
@@ -408,18 +493,18 @@ fun StampSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Stamp, Quality & Field Tools",
+                text = "Studio, AI & Field Tools",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color(0xFFF4F4F0)
             )
 
-            // Quick Batch & Report Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -444,6 +529,32 @@ fun StampSettingsSheet(
                 }
             }
 
+            Text("Map Card Layer", color = Color(0xFF9AA3B2), fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MapTileMode.entries.forEach { mode ->
+                    val selected = current.mapTileMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Color(0xFFE84A27) else Color(0xFF1D2128))
+                            .clickable { onUpdate(current.copy(mapTileMode = mode)) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = mode.label,
+                            color = if (selected) Color.White else Color(0xFFB8C0CE),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
             Text("Stamp Layout", color = Color(0xFF9AA3B2), fontSize = 12.sp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -461,7 +572,11 @@ fun StampSettingsSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = when (style) { StampStyle.STANDARD_PILL -> "GPS Pill"; StampStyle.EDITORIAL_STRIP -> "Editorial"; StampStyle.COMPACT_CORNER -> "Compact" },
+                            text = when (style) {
+                                StampStyle.STANDARD_PILL -> "Map Card"
+                                StampStyle.EDITORIAL_STRIP -> "Editorial"
+                                StampStyle.COMPACT_CORNER -> "Compact"
+                            },
                             color = if (selected) Color.White else Color(0xFFB8C0CE),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
@@ -501,29 +616,43 @@ fun StampSettingsSheet(
             }
 
             SettingToggleRow(
+                title = "Online Map & Address Lookup (Optional)",
+                subtitle = "Fetches real satellite/street map tiles & full street address. Turn off for 100% offline use.",
+                checked = current.enableOnlineMaps,
+                onCheckedChange = { onUpdate(current.copy(enableOnlineMaps = it)) }
+            )
+
+            SettingToggleRow(
+                title = "LiteRT On-Device AI Quality Engine",
+                subtitle = "Neural scene tuning (Document / Low-Light / Outdoor) + C++17 CLAHE & Lanczos-3 clarity",
+                checked = current.aiEnhanceEnabled,
+                onCheckedChange = { onUpdate(current.copy(aiEnhanceEnabled = it)) }
+            )
+
+            SettingToggleRow(
                 title = "Scannable Location QR Code",
-                subtitle = "Embeds offline geo: QR code inside Standard GPS Pill",
+                subtitle = "Embeds offline geo: QR code inside GPS Map Card",
                 checked = current.showQrCode,
                 onCheckedChange = { onUpdate(current.copy(showQrCode = it)) }
             )
 
             SettingToggleRow(
                 title = "Show Altitude & GPS Accuracy",
-                subtitle = "Displays elevation (m) and signal radius (±m)",
+                subtitle = "Displays elevation (m) and signal radius (±m) when address is blank",
                 checked = current.showAltitudeAccuracy,
                 onCheckedChange = { onUpdate(current.copy(showAltitudeAccuracy = it)) }
             )
 
             SettingToggleRow(
                 title = "Show Compass Bearing",
-                subtitle = "Uses offline magnetometer / rotation sensor",
+                subtitle = "Live magnetometer cone on map card & bearing",
                 checked = current.showCompass,
                 onCheckedChange = { onUpdate(current.copy(showCompass = it)) }
             )
 
             SettingToggleRow(
                 title = "Live Horizon Spirit Level",
-                subtitle = "Precision roll bar turns emerald when camera is level",
+                subtitle = "High-contrast roll bar turns emerald when level (portrait & landscape)",
                 checked = current.showHorizonLevel,
                 onCheckedChange = { onUpdate(current.copy(showHorizonLevel = it)) }
             )
@@ -564,13 +693,13 @@ fun StampSettingsSheet(
             )
 
             Text(
-                text = "GeoStamp v1.2.0 · Volume Keys = Shutter · 100% Offline · SuPra Studios",
+                text = "GeoStamp v2.0.0 · LiteRT AI + C++17 Vision · Volume = Shutter · SuPra Studios",
                 color = Color(0xFF6B7382),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
@@ -603,7 +732,6 @@ private fun SettingToggleRow(
     }
 }
 
-
 @Composable
 fun SmartFileSizeSelector(
     targetSizeKb: Int?,
@@ -633,7 +761,7 @@ fun SmartFileSizeSelector(
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = "Native Lanczos-3",
+                text = "LiteRT AI + Lanczos-3",
                 color = Color(0xFF34D399),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace,
@@ -641,7 +769,7 @@ fun SmartFileSizeSelector(
             )
         }
         Text(
-            text = "Edge-preserving perceptual sizing keeps low-KB photos & GPS text razor-sharp.",
+            text = "On-device neural scene AI + C++17 perceptual sizing keeps low-KB photos & GPS text razor-sharp.",
             color = Color(0xFF8F98A8),
             fontSize = 10.8.sp
         )

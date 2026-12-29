@@ -19,8 +19,8 @@ android {
         applicationId = "com.suprastudios.geostamp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -89,6 +89,10 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        noCompress += listOf("tflite")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = false
@@ -127,4 +131,8 @@ dependencies {
 
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.google.zxing:core:3.5.3")
+
+    // On-device LiteRT 1.4.1 AI/ML Runtime (16 KB page-size aligned for Android 15+)
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
+    implementation("com.google.ai.edge.litert:litert-api:1.4.1")
 }

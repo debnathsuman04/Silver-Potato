@@ -1,48 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer machined camera bezel ring -->
-    <path
-        android:fillColor="#141922"
-        android:strokeColor="#2E3746"
-        android:strokeWidth="1.8"
-        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
-    <!-- Precision corner viewfinder brackets -->
+    <!-- Bold clean camera viewfinder frame (centered inside 66dp adaptive safe zone) -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#F4F4F0"
-        android:strokeWidth="2.8"
-        android:strokeLineCap="square"
-        android:pathData="M27,36 L27,27 L36,27 M72,27 L81,27 L81,36 M81,72 L81,81 L72,81 M36,81 L27,81 L27,72" />
-    <!-- Compass degree cardinal ticks -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#C9D1DF"
-        android:strokeWidth="2.2"
+        android:strokeColor="#F8FAFC"
+        android:strokeWidth="4.2"
         android:strokeLineCap="round"
-        android:pathData="M54,26 L54,31 M54,77 L54,82 M26,54 L31,54 M77,54 L82,54" />
-    <!-- Inner optical aperture ring -->
+        android:strokeLineJoin="round"
+        android:pathData="M28,40 L28,31 C28,29.3 29.3,28 31,28 L40,28
+                          M68,28 L77,28 C78.7,28 80,29.3 80,31 L80,40
+                          M80,68 L80,77 C80,78.7 78.7,80 77,80 L68,80
+                          M40,80 L31,80 C29.3,80 28,78.7 28,77 L28,68" />
+
+    <!-- Subtle ground anchor ring beneath GPS pin -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#F4F4F0"
-        android:strokeWidth="2.4"
-        android:pathData="M54,34 A20,20 0 1,1 53.99,34 Z" />
-    <!-- Pin ground shadow halo -->
+        android:fillColor="#38E84A27"
+        android:pathData="M39,72 A15,4.5 0 1,0 69,72 A15,4.5 0 1,0 39,72 Z" />
+
+    <!-- Sculptural high-contrast GPS Teardrop Pin with warm top-to-bottom vermilion gradient -->
     <path
-        android:fillColor="#44E84A27"
-        android:pathData="M43,66 A11,3.5 0 1,0 65,66 A11,3.5 0 1,0 43,66 Z" />
-    <!-- Sculpted Cartographic Teardrop GPS Pin (Signal Vermilion) -->
+        android:pathData="M54,32 C43.5,32 35,40.4 35,50.8 C35,62.8 51.8,72.2 54,73.5 C56.2,72.2 73,62.8 73,50.8 C73,40.4 64.5,32 54,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="32"
+                android:endX="54"
+                android:endY="74">
+                <item android:offset="0.0" android:color="#FFFF6B47" />
+                <item android:offset="0.55" android:color="#FFE84A27" />
+                <item android:offset="1.0" android:color="#FFC23316" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bold optical camera lens core inside pin -->
     <path
-        android:fillColor="#E84A27"
-        android:pathData="M54,38 C46.8,38 41,43.8 41,51 C41,59.5 54,68.5 54,68.5 C54,68.5 67,59.5 67,51 C67,43.8 61.2,38 54,38 Z" />
-    <!-- Crisp optical lens core inside pin -->
+        android:fillColor="#F8FAFC"
+        android:pathData="M54,41.8 A9,9 0 1,1 53.99,41.8 Z" />
     <path
-        android:fillColor="#F6F5F0"
-        android:pathData="M54,46 A5,5 0 1,1 53.99,46 Z" />
+        android:fillColor="#11161F"
+        android:pathData="M54,45.8 A5,5 0 1,1 53.99,45.8 Z" />
+    <!-- Crisp optical glass specular dot -->
     <path
-        android:fillColor="#111214"
-        android:pathData="M54,49 A2,2 0 1,1 53.99,49 Z" />
+        android:fillColor="#94A3B8"
+        android:pathData="M52,47.8 A1.6,1.6 0 1,1 51.99,47.8 Z" />
 </vector>

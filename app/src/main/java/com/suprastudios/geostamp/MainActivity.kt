@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.PorterDuff
 import android.hardware.camera2.CaptureRequest
@@ -12,11 +14,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.OrientationEventListener
-import android.view.Surface
 import android.view.ScaleGestureDetector
+import android.view.Surface
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,7 +53,10 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +65,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,6 +75,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,8 +85,10 @@ import androidx.compose.material.icons.rounded.EditLocationAlt
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -104,18 +115,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.suprastudios.geostamp.camera.LensDiscovery
 import com.suprastudios.geostamp.location.OfflineLocationController
+import com.suprastudios.geostamp.location.OnlineGeoHelper
 import com.suprastudios.geostamp.model.CaptureMode
 import com.suprastudios.geostamp.model.CoordSourceMode
 import com.suprastudios.geostamp.model.LensOption
@@ -137,6 +156,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -178,6 +198,9 @@ private fun GeoStampApp(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalHapticFeedback.current
+    val config = LocalConfiguration.current
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     val scope = rememberCoroutineScope()
     val prefs = remember { PrefsStore(context) }
 
@@ -188,20 +211,22 @@ private fun GeoStampApp(
     var metadata by remember { mutableStateOf(prefs.loadInitialMetadata()) }
     var recentPlaces by remember { mutableStateOf(prefs.getRecentPlaces()) }
     var rollDegrees by remember { mutableFloatStateOf(0f) }
+    var isLocationServiceOn by remember { mutableStateOf(true) }
+    var liveMapTile by remember { mutableStateOf<Bitmap?>(null) }
+    var lastGeocodedKey by remember { mutableStateOf("") }
 
     var showEditorSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var importedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+    var shutterFlashActive by remember { mutableStateOf(false) }
 
-    // 1. Single Photo Import Picker (WYSIWYG Studio)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) importedPhotoUri = uri
     }
 
-    // 2. Batch Multi-Photo Import Picker (Up to 30 photos stamped in 1 go)
     val batchImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(30)
     ) { uris ->
@@ -222,7 +247,6 @@ private fun GeoStampApp(
         }
     }
 
-    // 3. Offline A4 PDF Site Report Picker (Up to 20 photos -> Downloads/GeoStamp)
     val pdfReportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris ->
@@ -258,6 +282,7 @@ private fun GeoStampApp(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var permissionDialogSettled by remember { mutableStateOf(hasCameraPermission) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -266,9 +291,9 @@ private fun GeoStampApp(
         hasLocationPermission = (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
             (grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) || hasLocationPermission
         hasAudioPermission = grants[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission
+        permissionDialogSettled = true
     }
 
-    // Request runtime permissions AFTER the welcome animation finishes so it plays unobstructed
     LaunchedEffect(showWelcome) {
         if (!showWelcome) {
             val needed = mutableListOf<String>()
@@ -278,7 +303,11 @@ private fun GeoStampApp(
                 needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
             }
             if (!hasAudioPermission) needed.add(Manifest.permission.RECORD_AUDIO)
-            if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
+            if (needed.isNotEmpty()) {
+                permLauncher.launch(needed.toTypedArray())
+            } else {
+                permissionDialogSettled = true
+            }
         }
     }
 
@@ -297,9 +326,56 @@ private fun GeoStampApp(
         }
     }
 
+    LaunchedEffect(shutterFlashActive) {
+        if (shutterFlashActive) {
+            delay(110L)
+            shutterFlashActive = false
+        }
+    }
+
     val liveMetaRef = remember { AtomicReference(metadata) }
     LaunchedEffect(metadata, clockTick) {
         liveMetaRef.set(metadata)
+    }
+
+    // Real-time optional satellite/street map tile fetch (shared with LiveStampPill, Video & Photo exports)
+    val tileBucketKey = "${metadata.mapTileMode.name}_${(metadata.latitude * 4000.0).roundToInt()}_${(metadata.longitude * 4000.0).roundToInt()}_${metadata.enableOnlineMaps}"
+    LaunchedEffect(tileBucketKey) {
+        if (metadata.hasFix || metadata.sourceMode == CoordSourceMode.MANUAL) {
+            val bmp = withContext(Dispatchers.IO) {
+                OnlineGeoHelper.fetchMapTile(
+                    context = context,
+                    lat = metadata.latitude,
+                    lon = metadata.longitude,
+                    mode = metadata.mapTileMode,
+                    onlineAllowed = metadata.enableOnlineMaps
+                )
+            }
+            liveMapTile = bmp
+        }
+    }
+
+    // Automatic optional reverse geocoding (populates City, State, Country + Flag & 2-line Full Address)
+    val geoBucketKey = "${(metadata.latitude * 2500.0).roundToInt()}_${(metadata.longitude * 2500.0).roundToInt()}_${metadata.enableOnlineMaps}"
+    LaunchedEffect(geoBucketKey, metadata.userEditedPlace) {
+        if (metadata.enableOnlineMaps &&
+            !metadata.userEditedPlace &&
+            (metadata.hasFix || metadata.sourceMode == CoordSourceMode.MANUAL) &&
+            (metadata.latitude != 0.0 || metadata.longitude != 0.0) &&
+            (geoBucketKey != lastGeocodedKey || metadata.placeName.isBlank())
+        ) {
+            val place = withContext(Dispatchers.IO) {
+                OnlineGeoHelper.reverseGeocode(context, metadata.latitude, metadata.longitude, onlineAllowed = true)
+            }
+            if (place != null && !liveMetaRef.get().userEditedPlace) {
+                lastGeocodedKey = geoBucketKey
+                metadata = metadata.copy(
+                    placeName = place.title.ifBlank { metadata.placeName },
+                    fullAddress = place.fullAddress.ifBlank { metadata.fullAddress }
+                )
+                prefs.savePreferences(metadata)
+            }
+        }
     }
 
     val locationController = remember {
@@ -322,15 +398,30 @@ private fun GeoStampApp(
             },
             onRollUpdate = { roll ->
                 rollDegrees = roll
+            },
+            onProviderStateChange = { enabled ->
+                isLocationServiceOn = enabled
             }
         )
     }
 
-    DisposableEffect(hasLocationPermission) {
+    DisposableEffect(lifecycleOwner, hasLocationPermission) {
         locationController.start(hasLocationPermission)
-        onDispose { locationController.stop() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isLocationServiceOn = locationController.isLocationEnabled()
+                if (hasLocationPermission) {
+                    locationController.stop()
+                    locationController.start(true)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            locationController.stop()
+        }
     }
-
 
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
@@ -343,8 +434,7 @@ private fun GeoStampApp(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
 
-    // Real-time physical screen orientation listener (portrait / landscape / reverse-landscape)
-    // Keeps CameraX Photo & Video output orientation + GPS stamp 100% upright when tilted sideways
+    // Real-time physical screen orientation listener (Portrait / Landscape / Reverse-Landscape)
     DisposableEffect(context) {
         val listener = object : OrientationEventListener(context) {
             override fun onOrientationChanged(orientation: Int) {
@@ -357,6 +447,7 @@ private fun GeoStampApp(
                 }
                 if (nextRot != deviceRotation) {
                     deviceRotation = nextRot
+                    locationController.displayRotation = nextRot
                     imageCapture?.targetRotation = nextRot
                     videoCapture?.targetRotation = nextRot
                 }
@@ -365,6 +456,7 @@ private fun GeoStampApp(
         if (listener.canDetectOrientation()) listener.enable()
         onDispose { listener.disable() }
     }
+
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
@@ -372,6 +464,21 @@ private fun GeoStampApp(
     var isCapturingPhoto by remember { mutableStateOf(false) }
     var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
     var lastSavedMime by remember { mutableStateOf("image/*") }
+    var lastSavedThumb by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(lastSavedUri, lastSavedMime) {
+        val uri = lastSavedUri
+        if (uri != null && lastSavedMime.startsWith("image/")) {
+            val thumb = withContext(Dispatchers.IO) {
+                MediaStorageManager.loadGalleryThumbnail(context, uri, maxEdge = 160)
+            }
+            if (thumb != null) {
+                val old = lastSavedThumb
+                lastSavedThumb = thumb
+                if (old != null && old !== thumb) old.recycle()
+            }
+        }
+    }
 
     val ioExecutor = remember { Executors.newSingleThreadExecutor() }
     val overlayThread = remember { HandlerThread("GeoStampOverlay").apply { start() } }
@@ -434,6 +541,7 @@ private fun GeoStampApp(
             overlayEffectRef = null
             overlayThread.quitSafely()
             ioExecutor.shutdown()
+            lastSavedThumb?.recycle()
         }
     }
 
@@ -581,10 +689,12 @@ private fun GeoStampApp(
     }
 
     val triggerShutter: () -> Unit = {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         if (captureMode == CaptureMode.PHOTO) {
             val cap = imageCapture
             if (cap != null && !isCapturingPhoto) {
                 isCapturingPhoto = true
+                shutterFlashActive = true
                 val snapMeta = metadata
                 cap.takePicture(
                     ioExecutor,
@@ -602,7 +712,8 @@ private fun GeoStampApp(
                                 if (saved != null) {
                                     lastSavedUri = saved.uri
                                     lastSavedMime = if (snapMeta.losslessPng && snapMeta.targetSizeKb == null) "image/png" else "image/jpeg"
-                                    Toast.makeText(context, "GPS-tagged photo saved (${saved.sizeKb} KB)", Toast.LENGTH_SHORT).show()
+                                    val aiTag = saved.sceneLabel?.let { " · AI $it" } ?: ""
+                                    Toast.makeText(context, "Saved (${saved.sizeKb} KB$aiTag)", Toast.LENGTH_SHORT).show()
                                 } else {
                                     Toast.makeText(context, "Failed to save photo", Toast.LENGTH_SHORT).show()
                                 }
@@ -678,10 +789,27 @@ private fun GeoStampApp(
         }
     }
 
-    // Bind hardware Volume Up/Down shutter only when viewfinder is unobstructed
     LaunchedEffect(showEditorSheet, showSettingsSheet, importedPhotoUri, showWelcome, captureMode, isRecording, isCapturingPhoto, metadata) {
         val unobstructed = !showEditorSheet && !showSettingsSheet && importedPhotoUri == null && !showWelcome
         onBindVolumeShutter(if (unobstructed) triggerShutter else null)
+    }
+
+    val flashOverlayAlpha by animateFloatAsState(
+        targetValue = if (shutterFlashActive) 0.55f else 0f,
+        animationSpec = tween(durationMillis = 100),
+        label = "shutterFlash"
+    )
+
+    val openGallery: () -> Unit = {
+        val intent = if (lastSavedUri != null) {
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(lastSavedUri, lastSavedMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        }
+        runCatching { context.startActivity(intent) }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B0C0E))) {
@@ -690,7 +818,7 @@ private fun GeoStampApp(
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
+        } else if (permissionDialogSettled && !showWelcome) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -710,7 +838,7 @@ private fun GeoStampApp(
         // Optional 3x3 Rule-of-Thirds Composition Grid
         if (metadata.showGrid && hasCameraPermission) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val lineColor = Color.White.copy(alpha = 0.22f)
+                val lineColor = Color.White.copy(alpha = 0.24f)
                 val sw = 1.dp.toPx()
                 drawLine(lineColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), sw)
                 drawLine(lineColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), sw)
@@ -719,27 +847,36 @@ private fun GeoStampApp(
             }
         }
 
-        // Live Precision Horizon Spirit Level
+        // High-Contrast Precision Horizon Spirit Level (Portrait & Landscape calibrated)
         if (metadata.showHorizonLevel && hasCameraPermission) {
             val isLevel = abs(rollDegrees) <= 1.5f
             Canvas(
                 modifier = Modifier
-                    .size(110.dp, 28.dp)
+                    .size(136.dp, 34.dp)
                     .align(Alignment.Center)
             ) {
                 val cx = size.width / 2f
                 val cy = size.height / 2f
-                val levelColor = if (isLevel) Color(0xFF34D399) else Color.White.copy(alpha = 0.55f)
-                // Reference ticks
-                drawLine(Color.White.copy(alpha = 0.35f), Offset(cx - 46f, cy), Offset(cx - 34f, cy), 2f, StrokeCap.Round)
-                drawLine(Color.White.copy(alpha = 0.35f), Offset(cx + 34f, cy), Offset(cx + 46f, cy), 2f, StrokeCap.Round)
+                val casingW = 4.5.dp.toPx()
+                val barW = 2.4.dp.toPx()
+                val tickInner = 34.dp.toPx()
+                val tickOuter = 50.dp.toPx()
+                val barHalf = 26.dp.toPx()
+                val levelColor = if (isLevel) Color(0xFF34D399) else Color.White
+
+                drawLine(Color(0x99000000), Offset(cx - tickOuter, cy), Offset(cx - tickInner, cy), casingW, StrokeCap.Round)
+                drawLine(Color(0x99000000), Offset(cx + tickInner, cy), Offset(cx + tickOuter, cy), casingW, StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.72f), Offset(cx - tickOuter, cy), Offset(cx - tickInner, cy), 1.8.dp.toPx(), StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.72f), Offset(cx + tickInner, cy), Offset(cx + tickOuter, cy), 1.8.dp.toPx(), StrokeCap.Round)
+
                 rotate(degrees = -rollDegrees, pivot = Offset(cx, cy)) {
-                    drawLine(levelColor, Offset(cx - 26f, cy), Offset(cx + 26f, cy), 3f, StrokeCap.Round)
+                    drawLine(Color(0xAA000000), Offset(cx - barHalf, cy), Offset(cx + barHalf, cy), casingW, StrokeCap.Round)
+                    drawLine(levelColor, Offset(cx - barHalf, cy), Offset(cx + barHalf, cy), barW, StrokeCap.Round)
                 }
             }
         }
 
-        // Animated Tap-to-Focus Reticle Ring
+        // Tap-to-Focus Reticle Ring
         focusTapOffset?.let { pt ->
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
@@ -756,278 +893,415 @@ private fun GeoStampApp(
             }
         }
 
-        // Top Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(
-                    onClick = {
-                        flashMode = when (flashMode) {
-                            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
-                            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                            else -> ImageCapture.FLASH_MODE_OFF
-                        }
-                    },
-                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
-                ) {
-                    Icon(
-                        imageVector = when (flashMode) {
-                            ImageCapture.FLASH_MODE_AUTO -> Icons.Rounded.FlashAuto
-                            ImageCapture.FLASH_MODE_ON -> Icons.Rounded.FlashOn
-                            else -> Icons.Rounded.FlashOff
-                        },
-                        contentDescription = "Flash",
-                        tint = if (flashMode == ImageCapture.FLASH_MODE_ON) Color(0xFFE84A27) else Color.White
-                    )
-                }
+        // Shutter Visual Blink Flash
+        if (flashOverlayAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = flashOverlayAlpha))
+            )
+        }
 
-                if (captureMode == CaptureMode.VIDEO && !isRecording) {
+        // Top Bar (Adapts cleanly in Portrait & Landscape)
+        Column(
+            modifier = Modifier
+                .then(if (isLandscape) Modifier.fillMaxWidth(0.76f) else Modifier.fillMaxWidth())
+                .statusBarsPadding()
+                .displayCutoutPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .align(Alignment.TopStart),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     IconButton(
-                        onClick = { micEnabled = !micEnabled },
-                        modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
+                        onClick = {
+                            flashMode = when (flashMode) {
+                                ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+                                ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                                else -> ImageCapture.FLASH_MODE_OFF
+                            }
+                        },
+                        modifier = Modifier.clip(CircleShape).background(Color(0xA6101216))
                     ) {
                         Icon(
-                            imageVector = if (micEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                            contentDescription = "Toggle Mic",
-                            tint = if (micEnabled) Color.White else Color(0xFFFF6B57)
+                            imageVector = when (flashMode) {
+                                ImageCapture.FLASH_MODE_AUTO -> Icons.Rounded.FlashAuto
+                                ImageCapture.FLASH_MODE_ON -> Icons.Rounded.FlashOn
+                                else -> Icons.Rounded.FlashOff
+                            },
+                            contentDescription = "Flash",
+                            tint = if (flashMode == ImageCapture.FLASH_MODE_ON) Color(0xFFE84A27) else Color.White
                         )
+                    }
+
+                    if (captureMode == CaptureMode.VIDEO && !isRecording) {
+                        IconButton(
+                            onClick = { micEnabled = !micEnabled },
+                            modifier = Modifier.clip(CircleShape).background(Color(0xA6101216))
+                        ) {
+                            Icon(
+                                imageVector = if (micEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                contentDescription = "Toggle Mic",
+                                tint = if (micEnabled) Color.White else Color(0xFFFF6B57)
+                            )
+                        }
+                    }
+                }
+
+                if (isRecording) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (isPaused) Color(0xDD4B5563) else Color(0xDDE84A27))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val mins = recordingSeconds / 60
+                        val secs = recordingSeconds % 60
+                        val tag = if (isPaused) "PAUSED" else "REC"
+                        Text(
+                            text = String.format(Locale.US, "%s  %02d:%02d", tag, mins, secs),
+                            color = Color.White,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xB4101216))
+                                .border(1.dp, Color(0x36FFFFFF), RoundedCornerShape(20.dp))
+                                .clickable { showEditorSheet = true }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val dotColor = when (metadata.sourceMode) {
+                                CoordSourceMode.LIVE -> if (metadata.hasFix) Color(0xFF34D399) else Color(0xFFFBBF24)
+                                CoordSourceMode.LOCKED -> Color(0xFF60A5FA)
+                                CoordSourceMode.MANUAL -> Color(0xFFE84A27)
+                            }
+                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val baseStatus = when (metadata.sourceMode) {
+                                CoordSourceMode.LIVE -> if (metadata.hasFix) "LIVE GPS" else "WAITING GPS"
+                                CoordSourceMode.LOCKED -> "LOCKED"
+                                CoordSourceMode.MANUAL -> "MANUAL"
+                            }
+                            val sizeTag = metadata.targetSizeKb?.let { " · ${metadata.targetSizeLabel()}" } ?: ""
+                            Text(
+                                text = "$baseStatus$sizeTag",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        // Instant GPS Refresh Button
+                        IconButton(
+                            onClick = {
+                                if (!isLocationServiceOn) {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                                } else {
+                                    locationController.requestImmediateFix(hasLocationPermission)
+                                    Toast.makeText(context, "Refreshing GPS fix...", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xA6101216))
+                        ) {
+                            Icon(
+                                imageVector = if (isLocationServiceOn) Icons.Rounded.MyLocation else Icons.Rounded.LocationOff,
+                                contentDescription = "Refresh GPS",
+                                tint = if (isLocationServiceOn) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IconButton(
+                        onClick = {
+                            if (!isRecording) {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        },
+                        modifier = Modifier.clip(CircleShape).background(Color(0xA6101216))
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Import Photo", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { showEditorSheet = true },
+                        modifier = Modifier.clip(CircleShape).background(Color(0xA6101216))
+                    ) {
+                        Icon(Icons.Rounded.EditLocationAlt, contentDescription = "Edit GPS", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { showSettingsSheet = true },
+                        modifier = Modifier.clip(CircleShape).background(Color(0xA6101216))
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Color.White)
                     }
                 }
             }
 
-            if (isRecording) {
+            // Clear actionable banner if device Location Service is turned OFF
+            if (!isLocationServiceOn && metadata.sourceMode == CoordSourceMode.LIVE && !isRecording) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (isPaused) Color(0xDD4B5563) else Color(0xDDE84A27))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val mins = recordingSeconds / 60
-                    val secs = recordingSeconds % 60
-                    val tag = if (isPaused) "PAUSED" else "REC"
-                    Text(
-                        text = String.format(Locale.US, "%s  %02d:%02d", tag, mins, secs),
-                        color = Color.White,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xAA101216))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
-                        .clickable { showEditorSheet = true }
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xD92B1D0E))
+                        .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(14.dp))
+                        .clickable {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                        }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val dotColor = when (metadata.sourceMode) {
-                        CoordSourceMode.LIVE -> if (metadata.hasFix) Color(0xFF34D399) else Color(0xFFFBBF24)
-                        CoordSourceMode.LOCKED -> Color(0xFF60A5FA)
-                        CoordSourceMode.MANUAL -> Color(0xFFE84A27)
-                    }
-                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    val baseStatus = when (metadata.sourceMode) {
-                        CoordSourceMode.LIVE -> if (metadata.hasFix) "LIVE GPS" else "WAITING GPS"
-                        CoordSourceMode.LOCKED -> "GPS LOCKED"
-                        CoordSourceMode.MANUAL -> "MANUAL"
-                    }
-                    val sizeTag = metadata.targetSizeKb?.let { " · ${metadata.targetSizeLabel()}" } ?: ""
+                    Icon(Icons.Rounded.LocationOff, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(15.dp))
                     Text(
-                        text = "$baseStatus$sizeTag",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        text = "Phone Location is OFF · Tap to enable GPS",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
             }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(
-                    onClick = {
-                        if (!isRecording) {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
-                    },
-                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
-                ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Import Photo", tint = Color.White)
-                }
-                IconButton(
-                    onClick = { showEditorSheet = true },
-                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
-                ) {
-                    Icon(Icons.Rounded.EditLocationAlt, contentDescription = "Edit GPS", tint = Color.White)
-                }
-                IconButton(
-                    onClick = { showSettingsSheet = true },
-                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
-                ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Color.White)
-                }
-            }
         }
 
-        // Bottom Controls Stack
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            @Suppress("UNUSED_EXPRESSION")
-            clockTick
-            LiveStampPill(
-                meta = metadata,
-                onEditClick = { showEditorSheet = true }
-            )
+        @Suppress("UNUSED_EXPRESSION")
+        clockTick
 
-            if (!isFrontSelected && rearLenses.size > 1) {
+        if (isLandscape) {
+            // LANDSCAPE LAYOUT: GPS Strip bottom-left + Studio Shutter Rail on the right
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(start = 16.dp, bottom = 14.dp, end = 12.dp)
+                    .widthIn(max = 440.dp)
+            ) {
+                LiveStampPill(
+                    meta = metadata,
+                    mapBitmap = liveMapTile,
+                    onEditClick = { showEditorSheet = true }
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(end = 16.dp, top = 12.dp, bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly
+            ) {
+                // Mode Pill (PHOTO / VIDEO)
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xA6101216))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xB4101216))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    rearLenses.forEach { lens ->
-                        val selected = selectedRearLens.id == lens.id
+                    listOf(CaptureMode.PHOTO to "PIC", CaptureMode.VIDEO to "VID").forEach { (mode, label) ->
+                        val active = captureMode == mode
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (selected) Color(0xFFE84A27) else Color.Transparent)
-                                .clickable { selectedRearLens = lens }
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(if (active) Color(0xFF282D38) else Color.Transparent)
+                                .clickable(enabled = !isRecording) { captureMode = mode }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = lens.label,
-                                color = if (selected) Color.White else Color(0xFFD0D6E0),
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                text = label,
+                                color = if (active) Color.White else Color(0xFF949CA9),
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xA6101216))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf(CaptureMode.PHOTO to "PHOTO", CaptureMode.VIDEO to "VIDEO").forEach { (mode, label) ->
-                    val active = captureMode == mode
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) Color(0xFF232730) else Color.Transparent)
-                            .clickable(enabled = !isRecording) { captureMode = mode }
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) Color.White else Color(0xFF949CA9),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.sp
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isRecording) {
-                    IconButton(
-                        onClick = {
-                            if (isPaused) activeRecording?.resume() else activeRecording?.pause()
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xAA181B22))
-                            .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = if (isPaused) "Resume" else "Pause",
-                            tint = Color.White
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = {
-                            val intent = if (lastSavedUri != null) {
-                                Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(lastSavedUri, lastSavedMime)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                            } else {
-                                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                            }
-                            runCatching { context.startActivity(intent) }
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xAA181B22))
-                            .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                    ) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Gallery", tint = Color.White)
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(74.dp)
-                        .clip(CircleShape)
-                        .border(3.5.dp, Color.White, CircleShape)
-                        .padding(6.dp)
-                        .clip(if (isRecording) RoundedCornerShape(10.dp) else CircleShape)
-                        .background(
-                            when {
-                                captureMode == CaptureMode.VIDEO -> Color(0xFFE84A27)
-                                isCapturingPhoto -> Color(0xFF9CA3AF)
-                                else -> Color(0xFFF4F4F0)
-                            }
-                        )
-                        .clickable { triggerShutter() }
-                )
-
+                // Switch Camera
                 IconButton(
-                    onClick = {
-                        if (hasFrontCamera) isFrontSelected = !isFrontSelected
-                    },
+                    onClick = { if (hasFrontCamera) isFrontSelected = !isFrontSelected },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
-                        .background(Color(0xAA181B22))
-                        .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                        .background(Color(0xB4181B22))
+                        .border(1.dp, Color(0x38FFFFFF), CircleShape)
                 ) {
                     Icon(Icons.Rounded.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                }
+
+                // Shutter Button
+                ShutterButton(
+                    captureMode = captureMode,
+                    isRecording = isRecording,
+                    isCapturingPhoto = isCapturingPhoto,
+                    onClick = triggerShutter
+                )
+
+                // Gallery Thumbnail / Pause-Resume
+                GalleryOrPauseButton(
+                    isRecording = isRecording,
+                    isPaused = isPaused,
+                    thumb = lastSavedThumb,
+                    onPauseResume = { if (isPaused) activeRecording?.resume() else activeRecording?.pause() },
+                    onOpenGallery = openGallery
+                )
+
+                // Compact Lens Switcher
+                if (!isFrontSelected && rearLenses.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xB4101216))
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        rearLenses.take(4).forEach { lens ->
+                            val selected = selectedRearLens.id == lens.id
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (selected) Color(0xFFE84A27) else Color.Transparent)
+                                    .clickable { selectedRearLens = lens }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = lens.label,
+                                    color = if (selected) Color.White else Color(0xFFD0D6E0),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // PORTRAIT LAYOUT: Bottom Controls Stack
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LiveStampPill(
+                    meta = metadata,
+                    mapBitmap = liveMapTile,
+                    onEditClick = { showEditorSheet = true }
+                )
+
+                if (!isFrontSelected && rearLenses.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xB0101216))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        rearLenses.forEach { lens ->
+                            val selected = selectedRearLens.id == lens.id
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (selected) Color(0xFFE84A27) else Color.Transparent)
+                                    .clickable { selectedRearLens = lens }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = lens.label,
+                                    color = if (selected) Color.White else Color(0xFFD0D6E0),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xB0101216))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(CaptureMode.PHOTO to "PHOTO", CaptureMode.VIDEO to "VIDEO").forEach { (mode, label) ->
+                        val active = captureMode == mode
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) Color(0xFF282D38) else Color.Transparent)
+                                .clickable(enabled = !isRecording) { captureMode = mode }
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else Color(0xFF949CA9),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GalleryOrPauseButton(
+                        isRecording = isRecording,
+                        isPaused = isPaused,
+                        thumb = lastSavedThumb,
+                        onPauseResume = { if (isPaused) activeRecording?.resume() else activeRecording?.pause() },
+                        onOpenGallery = openGallery
+                    )
+
+                    ShutterButton(
+                        captureMode = captureMode,
+                        isRecording = isRecording,
+                        isCapturingPhoto = isCapturingPhoto,
+                        onClick = triggerShutter
+                    )
+
+                    IconButton(
+                        onClick = { if (hasFrontCamera) isFrontSelected = !isFrontSelected },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xB4181B22))
+                            .border(1.dp, Color(0x38FFFFFF), CircleShape)
+                    ) {
+                        Icon(Icons.Rounded.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                    }
                 }
             }
         }
@@ -1085,6 +1359,83 @@ private fun GeoStampApp(
 
         if (showWelcome) {
             WelcomeOverlay(onFinished = { showWelcome = false })
+        }
+    }
+}
+
+@Composable
+private fun ShutterButton(
+    captureMode: CaptureMode,
+    isRecording: Boolean,
+    isCapturingPhoto: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(74.dp)
+            .clip(CircleShape)
+            .border(3.5.dp, Color.White, CircleShape)
+            .padding(6.dp)
+            .clip(if (isRecording) RoundedCornerShape(10.dp) else CircleShape)
+            .background(
+                when {
+                    captureMode == CaptureMode.VIDEO -> Color(0xFFE84A27)
+                    isCapturingPhoto -> Color(0xFF9CA3AF)
+                    else -> Color(0xFFF4F4F0)
+                }
+            )
+            .clickable(onClick = onClick)
+    )
+}
+
+@Composable
+private fun GalleryOrPauseButton(
+    isRecording: Boolean,
+    isPaused: Boolean,
+    thumb: Bitmap?,
+    onPauseResume: () -> Unit,
+    onOpenGallery: () -> Unit
+) {
+    if (isRecording) {
+        IconButton(
+            onClick = onPauseResume,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color(0xB4181B22))
+                .border(1.dp, Color(0x38FFFFFF), CircleShape)
+        ) {
+            Icon(
+                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                contentDescription = if (isPaused) "Resume" else "Pause",
+                tint = Color.White
+            )
+        }
+    } else if (thumb != null && !thumb.isRecycled) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .border(2.dp, Color.White, CircleShape)
+                .clickable(onClick = onOpenGallery)
+        ) {
+            Image(
+                bitmap = thumb.asImageBitmap(),
+                contentDescription = "Last Photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    } else {
+        IconButton(
+            onClick = onOpenGallery,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color(0xB4181B22))
+                .border(1.dp, Color(0x38FFFFFF), CircleShape)
+        ) {
+            Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Gallery", tint = Color.White)
         }
     }
 }

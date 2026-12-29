@@ -10,17 +10,35 @@ object VisionBridge {
         false
     }
 
-    private external fun nativeProcessLanczosEnhance(srcBitmap: Bitmap, dstBitmap: Bitmap): Float
+    private external fun nativeExtractSceneFeatures(srcBitmap: Bitmap, targetKbHint: Float): FloatArray?
 
-    /**
-     * Runs compiled C++17 Lanczos-3 resampling + Sobel complexity analysis +
-     * adaptive edge-preserving clarity & flat-area micro-denoise.
-     * Returns complexity score [0..1] or -1f if native call unavailable.
-     */
-    fun processLanczosEnhance(src: Bitmap, dst: Bitmap): Float {
+    private external fun nativeProcessAiEnhance(
+        srcBitmap: Bitmap,
+        dstBitmap: Bitmap,
+        clarityStrength: Float,
+        claheStrength: Float,
+        denoiseStrength: Float
+    ): Float
+
+    fun extractSceneFeatures(src: Bitmap, targetKbHint: Float): FloatArray? {
+        if (!loaded) return null
+        return try {
+            nativeExtractSceneFeatures(src, targetKbHint)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun processAiEnhance(
+        src: Bitmap,
+        dst: Bitmap,
+        clarityStrength: Float,
+        claheStrength: Float,
+        denoiseStrength: Float
+    ): Float {
         if (!loaded) return -1f
         return try {
-            nativeProcessLanczosEnhance(src, dst)
+            nativeProcessAiEnhance(src, dst, clarityStrength, claheStrength, denoiseStrength)
         } catch (_: Throwable) {
             -1f
         }

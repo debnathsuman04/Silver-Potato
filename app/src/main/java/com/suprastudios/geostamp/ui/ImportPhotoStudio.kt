@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -59,8 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suprastudios.geostamp.location.OnlineGeoHelper
 import com.suprastudios.geostamp.model.CoordFormat
 import com.suprastudios.geostamp.model.CoordSourceMode
+import com.suprastudios.geostamp.model.MapTileMode
 import com.suprastudios.geostamp.model.StampMetadata
 import com.suprastudios.geostamp.model.StampStyle
 import com.suprastudios.geostamp.storage.ImportedExifInfo
@@ -82,13 +85,17 @@ fun ImportPhotoStudio(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
 
     var rawPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var stampedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewMapTile by remember { mutableStateOf<Bitmap?>(null) }
     var photoExif by remember { mutableStateOf<ImportedExifInfo?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var isGeocoding by remember { mutableStateOf(false) }
 
     var placeText by remember { mutableStateOf(baseMetadata.placeName) }
+    var addressText by remember { mutableStateOf(baseMetadata.fullAddress) }
     var noteText by remember { mutableStateOf(baseMetadata.projectNote) }
     var latText by remember { mutableStateOf(String.format(Locale.US, "%.6f", baseMetadata.latitude)) }
     var lonText by remember { mutableStateOf(String.format(Locale.US, "%.6f", baseMetadata.longitude)) }
@@ -97,6 +104,7 @@ fun ImportPhotoStudio(
     }
     var customTs by remember { mutableLongStateOf(baseMetadata.effectiveTimestampMs()) }
     var style by remember { mutableStateOf(baseMetadata.style) }
+    var mapTileMode by remember { mutableStateOf(baseMetadata.mapTileMode) }
     var coordFormat by remember { mutableStateOf(baseMetadata.coordFormat) }
     var showQr by remember { mutableStateOf(baseMetadata.showQrCode) }
     var targetSizeKb by remember { mutableStateOf(baseMetadata.targetSizeKb) }
@@ -105,6 +113,10 @@ fun ImportPhotoStudio(
         mutableStateOf(baseMetadata.targetSizeKb != null && baseMetadata.targetSizeKb !in listOf(1024, 500, 200, 100))
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isCustomSizeMode) {
+        if (isCustomSizeMode) scrollState.animateScrollTo(scrollState.maxValue)
+    }
 
     LaunchedEffect(imageUri) {
         withContext(Dispatchers.IO) {
@@ -124,7 +136,11 @@ fun ImportPhotoStudio(
         }
     }
 
-    val previewMeta = remember(placeText, noteText, latText, lonText, altText, customTs, style, coordFormat, showQr, targetSizeKb, isCustomSizeMode, customSizeText, baseMetadata) {
+    val previewMeta = remember(
+        placeText, addressText, noteText, latText, lonText, altText,
+        customTs, style, mapTileMode, coordFormat, showQr,
+        targetSizeKb, isCustomSizeMode, customSizeText, baseMetadata
+    ) {
         val lat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0) ?: baseMetadata.latitude
         val lon = StampMetadata.parseSafeDouble(lonText, -180.0, 180.0) ?: baseMetadata.longitude
         val alt = if (altText.isBlank()) null else StampMetadata.parseSafeDouble(altText, -500.0, 12000.0)
@@ -136,23 +152,39 @@ fun ImportPhotoStudio(
             altitudeMeters = alt,
             accuracyMeters = null,
             placeName = StampMetadata.sanitizePlaceName(placeText),
+            fullAddress = StampMetadata.sanitizeAddress(addressText),
             projectNote = StampMetadata.sanitizePlaceName(noteText).take(60),
             useCustomTime = true,
             customTimestampMs = customTs,
             style = style,
+            mapTileMode = mapTileMode,
             coordFormat = coordFormat,
             showQrCode = showQr,
             targetSizeKb = if (isCustomSizeMode) customSizeText.toIntOrNull()?.coerceIn(50, 10240) else targetSizeKb
         )
     }
 
-    // Re-render exact WYSIWYG stamped preview whenever metadata changes
-    LaunchedEffect(rawPreviewBitmap, previewMeta) {
+    // Fetch real satellite/street map tile for WYSIWYG parity with camera captures
+    LaunchedEffect(previewMeta.latitude, previewMeta.longitude, previewMeta.mapTileMode, previewMeta.enableOnlineMaps) {
+        val tile = withContext(Dispatchers.IO) {
+            OnlineGeoHelper.fetchMapTile(
+                context = context,
+                lat = previewMeta.latitude,
+                lon = previewMeta.longitude,
+                mode = previewMeta.mapTileMode,
+                onlineAllowed = previewMeta.enableOnlineMaps
+            )
+        }
+        previewMapTile = tile
+    }
+
+    // Re-render exact WYSIWYG stamped preview whenever metadata or map tile changes
+    LaunchedEffect(rawPreviewBitmap, previewMeta, previewMapTile) {
         val src = rawPreviewBitmap ?: return@LaunchedEffect
         val rendered = withContext(Dispatchers.Default) {
             val copy = src.copy(Bitmap.Config.ARGB_8888, true)
             val canvas = Canvas(copy)
-            StampRenderer.drawStamp(canvas, copy.width, copy.height, previewMeta)
+            StampRenderer.drawStamp(canvas, copy.width, copy.height, previewMeta, previewMapTile)
             copy
         }
         val old = stampedPreviewBitmap
@@ -176,6 +208,7 @@ fun ImportPhotoStudio(
             .background(Color(0xFF0D0E10))
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Row(
             modifier = Modifier
@@ -199,11 +232,10 @@ fun ImportPhotoStudio(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Exact WYSIWYG Stamped Photo Preview (ContentScale.Fit = zero cropping)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -242,6 +274,28 @@ fun ImportPhotoStudio(
                 }
             }
 
+            // Map Tile Mode (Satellite / Street / Offline)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MapTileMode.entries.forEach { m ->
+                    val selected = mapTileMode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Color(0xFF28303D) else Color(0xFF181C22))
+                            .border(1.dp, if (selected) Color(0xFFE84A27) else Color(0xFF2B313B), RoundedCornerShape(10.dp))
+                            .clickable { mapTileMode = m }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(m.label, color = Color.White, fontSize = 11.5.sp)
+                    }
+                }
+            }
+
             // Stamp Style & Coordinate Format
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -259,7 +313,11 @@ fun ImportPhotoStudio(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = s.label.replace("GPS ", ""),
+                            text = when (s) {
+                                StampStyle.STANDARD_PILL -> "Map Card"
+                                StampStyle.EDITORIAL_STRIP -> "Editorial"
+                                StampStyle.COMPACT_CORNER -> "Compact"
+                            },
                             color = if (selected) Color.White else Color(0xFFB8C0CE),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
@@ -312,17 +370,61 @@ fun ImportPhotoStudio(
             OutlinedTextField(
                 value = placeText,
                 onValueChange = { placeText = it.take(80) },
-                label = { Text("Place Name / Address") },
-                placeholder = { Text("e.g., Bakshirhat, West Bengal, India", color = Color(0xFF667080)) },
+                label = { Text("City / Place Title") },
+                placeholder = { Text("e.g., Bakshirhat, West Bengal, India 🇮🇳", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
 
             OutlinedTextField(
+                value = addressText,
+                onValueChange = { addressText = it.take(180) },
+                label = { Text("Full Street Address & PIN (optional)") },
+                placeholder = { Text("e.g., Road Name, Locality, PIN, India", color = Color(0xFF667080)) },
+                maxLines = 2,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (baseMetadata.enableOnlineMaps) {
+                OutlinedButton(
+                    enabled = !isGeocoding,
+                    onClick = {
+                        val pLat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0)
+                        val pLon = StampMetadata.parseSafeDouble(lonText, -180.0, 180.0)
+                        if (pLat == null || pLon == null || (pLat == 0.0 && pLon == 0.0)) {
+                            Toast.makeText(context, "Enter valid coordinates first", Toast.LENGTH_SHORT).show()
+                            return@OutlinedButton
+                        }
+                        isGeocoding = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                OnlineGeoHelper.reverseGeocode(context, pLat, pLon, onlineAllowed = true)
+                            }
+                            isGeocoding = false
+                            if (res != null) {
+                                placeText = res.title
+                                addressText = res.fullAddress
+                            } else {
+                                Toast.makeText(context, "Could not fetch address", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isGeocoding) "Looking up address..." else "Auto-Fill Address from Coordinates",
+                        color = Color(0xFF60A5FA),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            OutlinedTextField(
                 value = noteText,
                 onValueChange = { noteText = it.take(60) },
-                label = { Text("Project / Site Note (optional)") },
+                label = { Text("Note Line (optional)") },
                 placeholder = { Text("e.g., Site #04 · North Boundary", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
@@ -467,8 +569,8 @@ fun ImportPhotoStudio(
             val activeKb = if (isCustomSizeMode) customSizeText.toIntOrNull()?.coerceIn(50, 10240) else targetSizeKb
             val sizeLabel = when {
                 activeKb == null -> "Full Res"
-                activeKb >= 1024 && activeKb % 1024 == 0 -> "Smart ≤${activeKb / 1024} MB"
-                else -> "Smart ≤$activeKb KB"
+                activeKb >= 1024 && activeKb % 1024 == 0 -> "AI ≤${activeKb / 1024} MB"
+                else -> "AI ≤$activeKb KB"
             }
 
             Button(
@@ -488,9 +590,10 @@ fun ImportPhotoStudio(
                         }
                         isSaving = false
                         if (result != null) {
+                            val aiTag = result.sceneLabel?.let { " · AI $it" } ?: ""
                             Toast.makeText(
                                 context,
-                                "Saved GPS photo (${result.sizeKb} KB) to DCIM/GeoStamp",
+                                "Saved GPS photo (${result.sizeKb} KB$aiTag)",
                                 Toast.LENGTH_LONG
                             ).show()
                             onSaved(result.uri, finalMeta.placeName)
@@ -506,7 +609,7 @@ fun ImportPhotoStudio(
                     .height(50.dp)
             ) {
                 Text(
-                    text = if (isSaving) "Optimizing & Saving ($sizeLabel)..." else "Export GPS Photo · $sizeLabel",
+                    text = if (isSaving) "AI Optimizing & Saving ($sizeLabel)..." else "Export GPS Photo · $sizeLabel",
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold
                 )

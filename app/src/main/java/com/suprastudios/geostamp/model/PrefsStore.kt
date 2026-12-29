@@ -10,7 +10,10 @@ class PrefsStore(context: Context) {
         val style = StampStyle.entries.firstOrNull { it.name == styleName } ?: StampStyle.STANDARD_PILL
         val fmtName = prefs.getString("coord_format", CoordFormat.DECIMAL.name)
         val fmt = CoordFormat.entries.firstOrNull { it.name == fmtName } ?: CoordFormat.DECIMAL
+        val mapName = prefs.getString("map_tile_mode", MapTileMode.SATELLITE.name)
+        val mapMode = MapTileMode.entries.firstOrNull { it.name == mapName } ?: MapTileMode.SATELLITE
         val savedPlace = prefs.getString("last_place", "") ?: ""
+        val savedAddr = prefs.getString("last_address", "") ?: ""
         val savedNote = prefs.getString("project_note", "") ?: ""
         val hasCachedFix = prefs.getBoolean("has_cached_fix", false)
         val cachedLat = java.lang.Double.longBitsToDouble(prefs.getLong("cached_lat", 0L))
@@ -20,9 +23,13 @@ class PrefsStore(context: Context) {
             longitude = if (hasCachedFix) cachedLon else 0.0,
             hasFix = hasCachedFix,
             placeName = savedPlace,
+            fullAddress = savedAddr,
             projectNote = savedNote,
             coordFormat = fmt,
             style = style,
+            mapTileMode = mapMode,
+            enableOnlineMaps = prefs.getBoolean("enable_online_maps", true),
+            aiEnhanceEnabled = prefs.getBoolean("ai_enhance_enabled", true),
             showAltitudeAccuracy = prefs.getBoolean("show_alt_acc", true),
             showCompass = prefs.getBoolean("show_compass", true),
             showQrCode = prefs.getBoolean("show_qr", false),
@@ -40,7 +47,11 @@ class PrefsStore(context: Context) {
         prefs.edit()
             .putString("stamp_style", meta.style.name)
             .putString("coord_format", meta.coordFormat.name)
+            .putString("map_tile_mode", meta.mapTileMode.name)
+            .putBoolean("enable_online_maps", meta.enableOnlineMaps)
+            .putBoolean("ai_enhance_enabled", meta.aiEnhanceEnabled)
             .putString("last_place", meta.placeName)
+            .putString("last_address", meta.fullAddress)
             .putString("project_note", meta.projectNote)
             .putBoolean("show_alt_acc", meta.showAltitudeAccuracy)
             .putBoolean("show_compass", meta.showCompass)

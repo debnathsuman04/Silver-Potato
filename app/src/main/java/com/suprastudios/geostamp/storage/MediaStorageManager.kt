@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import com.suprastudios.geostamp.location.OnlineGeoHelper
 import com.suprastudios.geostamp.model.CoordSourceMode
 import com.suprastudios.geostamp.model.StampMetadata
 import com.suprastudios.geostamp.watermark.StampRenderer
@@ -38,7 +39,8 @@ data class ImportedExifInfo(
 
 data class SavedPhotoResult(
     val uri: Uri,
-    val sizeKb: Int
+    val sizeKb: Int,
+    val sceneLabel: String? = null
 )
 
 object MediaStorageManager {
@@ -59,6 +61,10 @@ object MediaStorageManager {
             meta.altitudeMeters?.let { altitude = it }
             time = meta.effectiveTimestampMs()
         }
+    }
+
+    fun loadGalleryThumbnail(context: Context, uri: Uri, maxEdge: Int = 160): Bitmap? {
+        return decodePreviewBitmap(context, uri, maxEdge = maxEdge)
     }
 
     fun readExifFromUri(context: Context, uri: Uri): ImportedExifInfo {
@@ -200,9 +206,18 @@ object MediaStorageManager {
         batchIndex: Int?
     ): SavedPhotoResult? {
         val ts = meta.effectiveTimestampMs()
+        // Ensure real satellite/street map tile is fetched/cached before drawing stamp (100% parity!)
+        val mapTile = OnlineGeoHelper.fetchMapTile(
+            context = context,
+            lat = meta.latitude,
+            lon = meta.longitude,
+            mode = meta.mapTileMode,
+            onlineAllowed = meta.enableOnlineMaps
+        )
+
         val targetKb = meta.targetSizeKb
         if (targetKb != null && targetKb >= 50) {
-            val compressed = SmartImageCompressor.compressWithStamp(upright, meta, targetKb)
+            val compressed = SmartImageCompressor.compressWithStamp(context, upright, meta, targetKb, mapTile)
             val uri = saveImageBytesWithExif(
                 context = context,
                 imageBytes = compressed.bytes,
@@ -210,17 +225,35 @@ object MediaStorageManager {
                 mimeType = "image/jpeg",
                 meta = meta
             ) ?: return null
-            return SavedPhotoResult(uri, maxOf(1, compressed.bytes.size / 1024))
+            return SavedPhotoResult(uri, maxOf(1, compressed.bytes.size / 1024), compressed.sceneLabel)
         }
 
-        val mutable = if (upright.isMutable) {
+        val mutable = if (upright.isMutable && upright.config == Bitmap.Config.ARGB_8888) {
             upright
         } else {
             upright.copy(Bitmap.Config.ARGB_8888, true)
         }
         try {
+            var aiLabel: String? = null
+            if (meta.aiEnhanceEnabled && maxOf(mutable.width, mutable.height) <= 4608) {
+                val profile = AiQualityEngine.analyzeScene(context, mutable, null)
+                val enhanced = Bitmap.createBitmap(mutable.width, mutable.height, Bitmap.Config.ARGB_8888)
+                val ok = VisionBridge.processAiEnhance(
+                    src = mutable,
+                    dst = enhanced,
+                    clarityStrength = profile.clarityStrength * 0.75f,
+                    claheStrength = profile.claheStrength * 0.85f,
+                    denoiseStrength = profile.denoiseStrength * 0.65f
+                )
+                if (ok >= 0f) {
+                    Canvas(mutable).drawBitmap(enhanced, 0f, 0f, null)
+                    aiLabel = profile.sceneLabel
+                }
+                enhanced.recycle()
+            }
+
             val canvas = Canvas(mutable)
-            StampRenderer.drawStamp(canvas, mutable.width, mutable.height, meta)
+            StampRenderer.drawStamp(canvas, mutable.width, mutable.height, meta, mapTile)
             val outStream = ByteArrayOutputStream()
             val isPng = meta.losslessPng
             if (isPng) {
@@ -236,7 +269,7 @@ object MediaStorageManager {
                 mimeType = if (isPng) "image/png" else "image/jpeg",
                 meta = meta
             ) ?: return null
-            return SavedPhotoResult(uri, maxOf(1, bytes.size / 1024))
+            return SavedPhotoResult(uri, maxOf(1, bytes.size / 1024), aiLabel)
         } finally {
             if (mutable !== upright && !mutable.isRecycled) mutable.recycle()
         }
@@ -303,10 +336,6 @@ object MediaStorageManager {
         }
     }
 
-    /**
-     * Generates a clean offline A4 PDF Site Report (2 photos per page with GPS/place/timestamp metadata)
-     * using Android's built-in PdfDocument (0 KB external library bloat).
-     */
     fun exportOfflinePdfReport(
         context: Context,
         photoUris: List<Uri>,
@@ -314,7 +343,7 @@ object MediaStorageManager {
     ): Uri? {
         if (photoUris.isEmpty()) return null
         val doc = PdfDocument()
-        val pageW = 595 // A4 @ 72dpi
+        val pageW = 595
         val pageH = 842
         val margin = 36f
 
@@ -337,7 +366,6 @@ object MediaStorageManager {
             val canvas = page.canvas
             canvas.drawColor(Color.WHITE)
 
-            // Report Header
             canvas.drawText("GeoStamp Field Report — ${meta.displayPlace()}", margin, 42f, headerPaint)
             canvas.drawText(
                 "Generated ${meta.formattedDateTime()}  ·  Page ${pageIdx + 1}/${chunks.size}",

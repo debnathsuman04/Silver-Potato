@@ -17,8 +17,14 @@ enum class CoordSourceMode { LIVE, LOCKED, MANUAL }
 
 enum class CoordFormat { DECIMAL, DMS, UTM }
 
+enum class MapTileMode(val label: String) {
+    SATELLITE("Satellite"),
+    STREET("Street"),
+    OFFLINE("Offline")
+}
+
 enum class StampStyle(val label: String) {
-    STANDARD_PILL("Standard GPS Pill"),
+    STANDARD_PILL("GPS Map Card"),
     EDITORIAL_STRIP("Editorial Strip"),
     COMPACT_CORNER("Compact Corner")
 }
@@ -40,11 +46,16 @@ data class StampMetadata(
     val accuracyMeters: Float? = null,
     val bearingDegrees: Float? = null,
     val placeName: String = "",
+    val fullAddress: String = "",
+    val userEditedPlace: Boolean = false,
     val projectNote: String = "",
     val useCustomTime: Boolean = false,
     val customTimestampMs: Long = System.currentTimeMillis(),
     val coordFormat: CoordFormat = CoordFormat.DECIMAL,
     val style: StampStyle = StampStyle.STANDARD_PILL,
+    val mapTileMode: MapTileMode = MapTileMode.SATELLITE,
+    val enableOnlineMaps: Boolean = true,
+    val aiEnhanceEnabled: Boolean = true,
     val showAltitudeAccuracy: Boolean = true,
     val showCompass: Boolean = true,
     val showQrCode: Boolean = false,
@@ -68,10 +79,10 @@ data class StampMetadata(
     fun formattedLon(): String = formatCoordinate(longitude, isLat = false, format = coordFormat)
 
     fun formattedCoordLine(): String {
-        return if (coordFormat == CoordFormat.UTM) {
-            formatUtm(latitude, longitude)
-        } else {
-            "Lat ${formattedLat()}  Long ${formattedLon()}"
+        return when (coordFormat) {
+            CoordFormat.UTM -> formatUtm(latitude, longitude)
+            CoordFormat.DECIMAL -> String.format(Locale.US, "Lat %.6f° Long %.6f°", latitude, longitude)
+            CoordFormat.DMS -> "Lat ${formattedLat()} Long ${formattedLon()}"
         }
     }
 
@@ -113,6 +124,28 @@ data class StampMetadata(
             if (hasFix || sourceMode == CoordSourceMode.MANUAL) "Custom Location" else "Acquiring GPS Signal..."
         }
 
+    fun displayAddressText(): String {
+        val addr = fullAddress.trim()
+        val plus = plusCode()
+        if (addr.isNotEmpty()) {
+            return if (plus.isNotEmpty() && !addr.startsWith(plus, ignoreCase = true)) {
+                "$plus $addr"
+            } else {
+                addr
+            }
+        }
+        return buildList {
+            if (plus.isNotEmpty()) add("Plus Code $plus")
+            if (showAltitudeAccuracy) {
+                altitudeMeters?.let { add("Alt ${"%.1f".format(Locale.US, it)}m") }
+                accuracyMeters?.let { add("±${it.toInt()}m") }
+            }
+            if (showCompass) {
+                compassCardinal()?.let { add(it) }
+            }
+        }.joinToString(" · ")
+    }
+
     fun compassCardinal(): String? {
         val b = bearingDegrees ?: return null
         val normalized = ((b % 360f) + 360f) % 360f
@@ -127,6 +160,13 @@ data class StampMetadata(
                 .replace(Regex("\\s+"), " ")
                 .trim()
                 .take(80)
+        }
+
+        fun sanitizeAddress(raw: String): String {
+            return raw.replace(Regex("[\\p{Cntrl}]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(180)
         }
 
         fun parseSafeDouble(raw: String, min: Double, max: Double): Double? {
@@ -153,7 +193,6 @@ data class StampMetadata(
             return String.format(Locale.US, "%d°%02d'%04.1f\"%s", deg, min, sec, hemi)
         }
 
-        // Pure offline WGS84 -> UTM converter for field engineers & surveyors
         fun encodePlusCode(latIn: Double, lonIn: Double): String {
             if (!latIn.isFinite() || !lonIn.isFinite() || (latIn == 0.0 && lonIn == 0.0)) return ""
             val alphabet = "23456789CFGHJMPQRVWX"

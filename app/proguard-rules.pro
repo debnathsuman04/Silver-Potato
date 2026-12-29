@@ -1,4 +1,4 @@
-# GeoStamp R8 Full-Mode Hardening (Zero Bloat)
+# GeoStamp R8 Full-Mode Hardening
 -repackageclasses ''
 -allowaccessmodification
 -obfuscationdictionary obfuscation-dict.txt
@@ -23,16 +23,19 @@
     public static void checkNotNullExpressionValue(...);
 }
 
-# Keep JNI Bridge class & native entry points for RegisterNatives
+# Keep JNI Bridge classes & native entry points
 -keep class com.suprastudios.geostamp.security.ShieldBridge {
     native <methods>;
 }
+-keep class com.suprastudios.geostamp.storage.VisionBridge {
+    native <methods>;
+}
+
+# Keep LiteRT (TensorFlow Lite) runtime & JNI entry points under R8 Full Mode
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
 
 # CameraX & Camera2 Interop safety
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
 -dontwarn com.google.j2objc.annotations.*
 -dontwarn javax.annotation.**
-
--keep class com.suprastudios.geostamp.storage.VisionBridge {
-    native <methods>;
-}
