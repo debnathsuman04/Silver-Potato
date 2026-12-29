@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="GeoStamp — Android GPS Camera & Field Tagging Studio" width="100%" />
+<img src="docs/banner.svg?v=2" alt="GeoStamp — Android GPS Camera & Field Tagging Studio" width="100%" />
 
 <br />
 <br />
