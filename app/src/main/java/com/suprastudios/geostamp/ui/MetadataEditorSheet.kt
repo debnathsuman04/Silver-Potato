@@ -1,0 +1,499 @@
+package com.suprastudios.geostamp.ui
+
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.suprastudios.geostamp.model.CoordFormat
+import com.suprastudios.geostamp.model.CoordSourceMode
+import com.suprastudios.geostamp.model.StampMetadata
+import com.suprastudios.geostamp.model.StampStyle
+import java.util.Calendar
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MetadataEditorSheet(
+    current: StampMetadata,
+    recentPlaces: List<String>,
+    onApply: (StampMetadata) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var sourceMode by remember { mutableStateOf(current.sourceMode) }
+    var latText by remember { mutableStateOf(String.format(Locale.US, "%.6f", current.latitude)) }
+    var lonText by remember { mutableStateOf(String.format(Locale.US, "%.6f", current.longitude)) }
+    var altText by remember {
+        mutableStateOf(current.altitudeMeters?.let { String.format(Locale.US, "%.1f", it) } ?: "")
+    }
+    var placeText by remember { mutableStateOf(current.placeName) }
+    var useCustomTime by remember { mutableStateOf(current.useCustomTime) }
+    var customTs by remember { mutableLongStateOf(current.effectiveTimestampMs()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Color(0xFFE84A27),
+        unfocusedBorderColor = Color(0xFF2D333D),
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedLabelColor = Color(0xFFE84A27),
+        unfocusedLabelColor = Color(0xFF9AA3B2),
+        cursorColor = Color(0xFFE84A27)
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF131519),
+        contentColor = Color.White
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Edit GPS Stamp & Metadata",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFF4F4F0)
+            )
+
+            // 3-State Coordinate Mode Selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    CoordSourceMode.LIVE to "Live GPS",
+                    CoordSourceMode.LOCKED to "Lock Fix",
+                    CoordSourceMode.MANUAL to "Manual Edit"
+                ).forEach { (mode, label) ->
+                    val selected = sourceMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Color(0xFFE84A27) else Color(0xFF1D2128))
+                            .clickable { sourceMode = mode }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color(0xFFB8C0CE),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            // Place Name Input
+            OutlinedTextField(
+                value = placeText,
+                onValueChange = { placeText = it.take(80) },
+                label = { Text("Place Name / Address") },
+                placeholder = { Text("e.g., Bakshirhat, West Bengal", color = Color(0xFF667080)) },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Offline Recent Places Quick Chips
+            if (recentPlaces.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    recentPlaces.forEach { saved ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF1C2027))
+                                .border(1.dp, Color(0xFF2D333D), RoundedCornerShape(18.dp))
+                                .clickable { placeText = saved }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(text = saved, color = Color(0xFFD6DCE6), fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
+
+            // Latitude & Longitude Inputs (auto-switch to Manual if user edits)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = latText,
+                    onValueChange = {
+                        latText = it
+                        sourceMode = CoordSourceMode.MANUAL
+                        errorMsg = null
+                    },
+                    label = { Text("Latitude (-90..90)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = lonText,
+                    onValueChange = {
+                        lonText = it
+                        sourceMode = CoordSourceMode.MANUAL
+                        errorMsg = null
+                    },
+                    label = { Text("Longitude (-180..180)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = fieldColors,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Optional Altitude Override
+            OutlinedTextField(
+                value = altText,
+                onValueChange = {
+                    altText = it
+                    sourceMode = CoordSourceMode.MANUAL
+                },
+                label = { Text("Altitude in meters (optional)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Custom Date & Time Section
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1E24))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Custom Date & Time", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = if (useCustomTime) {
+                            current.copy(useCustomTime = true, customTimestampMs = customTs).formattedDateTime()
+                        } else {
+                            "Using live device clock"
+                        },
+                        color = Color(0xFF9AA3B2),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Switch(
+                    checked = useCustomTime,
+                    onCheckedChange = { checked ->
+                        useCustomTime = checked
+                        if (!checked) customTs = System.currentTimeMillis()
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFFE84A27))
+                )
+            }
+
+            if (useCustomTime) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val cal = Calendar.getInstance().apply { timeInMillis = customTs }
+                            DatePickerDialog(
+                                context,
+                                { _, y, m, d ->
+                                    cal.set(Calendar.YEAR, y)
+                                    cal.set(Calendar.MONTH, m)
+                                    cal.set(Calendar.DAY_OF_MONTH, d)
+                                    customTs = cal.timeInMillis
+                                },
+                                cal.get(Calendar.YEAR),
+                                cal.get(Calendar.MONTH),
+                                cal.get(Calendar.DAY_OF_MONTH)
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Pick Date", color = Color.White)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cal = Calendar.getInstance().apply { timeInMillis = customTs }
+                            TimePickerDialog(
+                                context,
+                                { _, h, min ->
+                                    cal.set(Calendar.HOUR_OF_DAY, h)
+                                    cal.set(Calendar.MINUTE, min)
+                                    cal.set(Calendar.SECOND, 0)
+                                    customTs = cal.timeInMillis
+                                },
+                                cal.get(Calendar.HOUR_OF_DAY),
+                                cal.get(Calendar.MINUTE),
+                                false
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Pick Time", color = Color.White)
+                    }
+                }
+            }
+
+            errorMsg?.let { err ->
+                Text(text = err, color = Color(0xFFFF6B57), fontSize = 12.sp)
+            }
+
+            Button(
+                onClick = {
+                    val cleanPlace = StampMetadata.sanitizePlaceName(placeText)
+                    if (sourceMode == CoordSourceMode.MANUAL) {
+                        val parsedLat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0)
+                        val parsedLon = StampMetadata.parseSafeDouble(lonText, -180.0, 180.0)
+                        if (parsedLat == null || parsedLon == null) {
+                            errorMsg = "Enter valid Latitude (-90 to 90) and Longitude (-180 to 180)."
+                            return@Button
+                        }
+                        val parsedAlt = if (altText.isBlank()) null else StampMetadata.parseSafeDouble(altText, -500.0, 12000.0)
+                        onApply(
+                            current.copy(
+                                sourceMode = CoordSourceMode.MANUAL,
+                                latitude = parsedLat,
+                                longitude = parsedLon,
+                                hasFix = true,
+                                altitudeMeters = parsedAlt,
+                                accuracyMeters = null,
+                                placeName = cleanPlace,
+                                useCustomTime = useCustomTime,
+                                customTimestampMs = customTs
+                            )
+                        )
+                    } else {
+                        onApply(
+                            current.copy(
+                                sourceMode = sourceMode,
+                                placeName = cleanPlace,
+                                useCustomTime = useCustomTime,
+                                customTimestampMs = customTs
+                            )
+                        )
+                    }
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE84A27)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Apply to Stamp", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StampSettingsSheet(
+    current: StampMetadata,
+    onUpdate: (StampMetadata) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF131519),
+        contentColor = Color.White
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Stamp & Capture Settings",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFF4F4F0)
+            )
+
+            Text("Stamp Layout", color = Color(0xFF9AA3B2), fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StampStyle.entries.forEach { style ->
+                    val selected = current.style == style
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Color(0xFFE84A27) else Color(0xFF1D2128))
+                            .clickable { onUpdate(current.copy(style = style)) }
+                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = style.label.replace("GPS ", ""),
+                            color = if (selected) Color.White else Color(0xFFB8C0CE),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            Text("Coordinate Format", color = Color(0xFF9AA3B2), fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(CoordFormat.DECIMAL to "Decimal (26.3214° N)", CoordFormat.DMS to "DMS (26°19'17"N)").forEach { (fmt, label) ->
+                    val selected = current.coordFormat == fmt
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Color(0xFFE84A27) else Color(0xFF1D2128))
+                            .clickable { onUpdate(current.copy(coordFormat = fmt)) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else Color(0xFFB8C0CE),
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+
+            SettingToggleRow(
+                title = "Show Altitude & GPS Accuracy",
+                subtitle = "Displays elevation (m) and signal radius (±m)",
+                checked = current.showAltitudeAccuracy,
+                onCheckedChange = { onUpdate(current.copy(showAltitudeAccuracy = it)) }
+            )
+
+            SettingToggleRow(
+                title = "Show Compass Bearing",
+                subtitle = "Uses offline magnetometer / rotation sensor",
+                checked = current.showCompass,
+                onCheckedChange = { onUpdate(current.copy(showCompass = it)) }
+            )
+
+            SettingToggleRow(
+                title = "Show [MANUAL] Indicator",
+                subtitle = "Labels stamps when coordinates or time were edited",
+                checked = current.showManualBadge,
+                onCheckedChange = { onUpdate(current.copy(showManualBadge = it)) }
+            )
+
+            SettingToggleRow(
+                title = "Save Clean Original Photo",
+                subtitle = "Also saves an unstamped copy to DCIM/GeoStamp",
+                checked = current.saveCleanCopy,
+                onCheckedChange = { onUpdate(current.copy(saveCleanCopy = it)) }
+            )
+
+            Text(
+                text = "GeoStamp v1.0.0 · 100% Offline · Zero Internet Permission · SuPra Studios",
+                color = Color(0xFF6B7382),
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1A1E24))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Color(0xFF8F98A8), fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFFE84A27))
+        )
+    }
+}

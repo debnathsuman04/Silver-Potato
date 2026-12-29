@@ -1,0 +1,91 @@
+name: Build GeoStamp Release APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android NDK 27.2.12479018 & CMake 3.22.1
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Prepare Release Keystore & Bake Cert SHA-256 into Native Shield
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            KS_PASS="$KEYSTORE_PASSWORD"
+            K_ALIAS="$KEY_ALIAS"
+            K_PASS="$KEY_PASSWORD"
+            echo "Using permanent release keystore from GitHub Secrets."
+          else
+            KS_PASS="geostamp_ephemeral_pass"
+            K_ALIAS="geostamp_ci"
+            K_PASS="geostamp_ephemeral_pass"
+            keytool -genkeypair -v -keystore "${RUNNER_TEMP}/release.jks"               -alias "$K_ALIAS" -keyalg RSA -keysize 2048 -validity 3650               -storepass "$KS_PASS" -keypass "$K_PASS"               -dname "CN=GeoStamp, OU=SuPraStudios, O=SuPraStudios, L=India, C=IN" >/dev/null 2>&1
+            echo "No KEYSTORE_BASE64 secret found; generated auto-signed installable CI keystore."
+          fi
+          CERT_SHA=$(keytool -list -v -keystore "${RUNNER_TEMP}/release.jks" -alias "$K_ALIAS" -storepass "$KS_PASS"             | grep "SHA256:" | head -n 1 | awk '{print $2}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          echo "KEYSTORE_FILE=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${K_ALIAS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${K_PASS}" >> "$GITHUB_ENV"
+          echo "EXPECTED_CERT_SHA256=${CERT_SHA}" >> "$GITHUB_ENV"
+          echo "Baked SHA-256 fingerprint into native shield."
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Release APK (R8 Full Mode + 16 KB Native Vault)
+        run: gradle assembleRelease --stacktrace --no-daemon
+
+      - name: Security Gate — Verify ZERO INTERNET Permission & 16 KB ELF Alignment
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "Auditing APK: $APK_PATH"
+          AAPT2=$(find $ANDROID_HOME/build-tools -name aapt2 | sort -V | tail -n 1)
+          PERMS=$($AAPT2 dump permissions "$APK_PATH")
+          echo "$PERMS"
+          if echo "$PERMS" | grep -q "android.permission.INTERNET"; then
+            echo "FAIL: INTERNET permission detected!"
+            exit 1
+          fi
+          echo "PASS: Zero INTERNET permission verified."
+
+          mkdir -p /tmp/apk_check && unzip -qo "$APK_PATH" "lib/*" -d /tmp/apk_check
+          OBJDUMP=$(find $ANDROID_HOME/ndk/27.2.12479018 -name llvm-objdump | head -n 1)
+          for so in $(find /tmp/apk_check -name "libgeostamp_shield.so"); do
+            echo "Checking 16 KB alignment on $so:"
+            $OBJDUMP -p "$so" | grep LOAD
+            if ! $OBJDUMP -p "$so" | grep LOAD | grep -q "2\*\*14"; then
+              echo "FAIL: $so is not 16 KB aligned!"
+              exit 1
+            fi
+          done
+          echo "PASS: 16 KB page-size alignment verified."
+
+      - name: Upload GeoStamp APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoStamp-v1.0.0-release-apk
+          path: app/build/outputs/apk/release/*.apk

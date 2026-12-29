@@ -1,0 +1,905 @@
+package com.suprastudios.geostamp
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.graphics.PorterDuff
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.provider.MediaStore
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.effects.OverlayEffect
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.ExperimentalPersistentRecording
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.EditLocationAlt
+import androidx.compose.material.icons.rounded.FlashAuto
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.suprastudios.geostamp.camera.LensDiscovery
+import com.suprastudios.geostamp.location.OfflineLocationController
+import com.suprastudios.geostamp.model.CaptureMode
+import com.suprastudios.geostamp.model.CoordSourceMode
+import com.suprastudios.geostamp.model.LensOption
+import com.suprastudios.geostamp.model.PrefsStore
+import com.suprastudios.geostamp.security.ShieldBridge
+import com.suprastudios.geostamp.storage.MediaStorageManager
+import com.suprastudios.geostamp.ui.ImportPhotoStudio
+import com.suprastudios.geostamp.ui.LiveStampPill
+import com.suprastudios.geostamp.ui.MetadataEditorSheet
+import com.suprastudios.geostamp.ui.StampSettingsSheet
+import com.suprastudios.geostamp.ui.WelcomeOverlay
+import com.suprastudios.geostamp.watermark.StampRenderer
+import kotlinx.coroutines.delay
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        if (ShieldBridge.isTampered()) {
+            finishAffinity()
+            return
+        }
+
+        setContent {
+            GeoStampApp()
+        }
+    }
+}
+
+@OptIn(ExperimentalPersistentRecording::class)
+@SuppressLint("MissingPermission", "ClickableViewAccessibility")
+@Composable
+private fun GeoStampApp() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val prefs = remember { PrefsStore(context) }
+
+    var showWelcome by remember { mutableStateOf(true) }
+    var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
+    var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
+    var micEnabled by remember { mutableStateOf(true) }
+    var metadata by remember { mutableStateOf(prefs.loadInitialMetadata()) }
+    var recentPlaces by remember { mutableStateOf(prefs.getRecentPlaces()) }
+
+    var showEditorSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var importedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) importedPhotoUri = uri
+    }
+
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasLocationPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        hasCameraPermission = grants[Manifest.permission.CAMERA] == true || hasCameraPermission
+        hasLocationPermission = (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
+            (grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) || hasLocationPermission
+        hasAudioPermission = grants[Manifest.permission.RECORD_AUDIO] == true || hasAudioPermission
+    }
+
+    LaunchedEffect(Unit) {
+        val needed = mutableListOf<String>()
+        if (!hasCameraPermission) needed.add(Manifest.permission.CAMERA)
+        if (!hasLocationPermission) {
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (!hasAudioPermission) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
+    }
+
+    // Live 1-second clock tick for the preview pill when live time is active
+    var clockTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(metadata.useCustomTime) {
+        while (!metadata.useCustomTime) {
+            clockTick = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+
+    // Auto-hide tap-to-focus ring after 900ms
+    LaunchedEffect(focusTapOffset) {
+        if (focusTapOffset != null) {
+            delay(900L)
+            focusTapOffset = null
+        }
+    }
+
+    val liveMetaRef = remember { AtomicReference(metadata) }
+    LaunchedEffect(metadata, clockTick) {
+        liveMetaRef.set(metadata)
+    }
+
+    val locationController = remember {
+        OfflineLocationController(
+            context = context,
+            onLocationUpdate = { loc ->
+                if (liveMetaRef.get().sourceMode == CoordSourceMode.LIVE) {
+                    metadata = metadata.copy(
+                        latitude = loc.latitude,
+                        longitude = loc.longitude,
+                        hasFix = true,
+                        altitudeMeters = if (loc.hasAltitude()) loc.altitude else metadata.altitudeMeters,
+                        accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else metadata.accuracyMeters
+                    )
+                }
+            },
+            onBearingUpdate = { deg ->
+                metadata = metadata.copy(bearingDegrees = deg)
+            }
+        )
+    }
+
+    DisposableEffect(hasLocationPermission) {
+        locationController.start(hasLocationPermission)
+        onDispose { locationController.stop() }
+    }
+
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var activeCamera by remember { mutableStateOf<Camera?>(null) }
+    var rearLenses by remember { mutableStateOf(listOf(LensOption("back_1x", "1×", false, 1.0f))) }
+    var hasFrontCamera by remember { mutableStateOf(false) }
+    var isFrontSelected by remember { mutableStateOf(false) }
+    var selectedRearLens by remember { mutableStateOf(LensOption("back_1x", "1×", false, 1.0f)) }
+
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var isRecording by remember { mutableStateOf(false) }
+    var isPaused by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableLongStateOf(0L) }
+    var isCapturingPhoto by remember { mutableStateOf(false) }
+    var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
+
+    val ioExecutor = remember { Executors.newSingleThreadExecutor() }
+    val overlayThread = remember { HandlerThread("GeoStampOverlay").apply { start() } }
+    val overlayHandler = remember { Handler(overlayThread.looper) }
+    var overlayEffectRef by remember { mutableStateOf<OverlayEffect?>(null) }
+
+    // PreviewView with native Pinch-to-Zoom + Tap-to-Focus
+    val previewView = remember {
+        PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    LaunchedEffect(activeCamera) {
+        val cam = activeCamera
+        val scaleDetector = ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val state = cam?.cameraInfo?.zoomState?.value ?: return false
+                    val next = (state.zoomRatio * detector.scaleFactor).coerceIn(state.minZoomRatio, state.maxZoomRatio)
+                    cam.cameraControl.setZoomRatio(next)
+                    return true
+                }
+            }
+        )
+        previewView.setOnTouchListener { view, event ->
+            scaleDetector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP && !scaleDetector.isInProgress && cam != null) {
+                val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
+                val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                    .build()
+                cam.cameraControl.startFocusAndMetering(action)
+                focusTapOffset = Offset(event.x, event.y)
+                view.performClick()
+            }
+            true
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+            cameraProvider = provider
+            val discovered = LensDiscovery.discoverLenses(provider)
+            if (discovered.isNotEmpty()) {
+                rearLenses = discovered
+                selectedRearLens = discovered.firstOrNull { it.label == "1×" } ?: discovered.first()
+            }
+            hasFrontCamera = LensDiscovery.hasFrontCamera(provider)
+        }, ContextCompat.getMainExecutor(context))
+
+        onDispose {
+            runCatching { activeRecording?.stop() }
+            runCatching { cameraProvider?.unbindAll() }
+            runCatching { overlayEffectRef?.close() }
+            overlayEffectRef = null
+            overlayThread.quitSafely()
+            ioExecutor.shutdown()
+        }
+    }
+
+    val activeLensOption = if (isFrontSelected) {
+        LensOption("front", "Selfie", isFront = true, zoomRatio = 1.0f)
+    } else {
+        selectedRearLens
+    }
+
+    // Mode-Split CameraX Binding:
+    // - PHOTO mode: Preview + ImageCapture only (max resolution, zero StreamSharing crashes across all OEMs)
+    // - VIDEO mode: Preview + VideoCapture + OverlayEffect (real-time GPS stamp burn-in + persistent recording)
+    LaunchedEffect(cameraProvider, hasCameraPermission, captureMode, isFrontSelected, selectedRearLens.physicalCameraId) {
+        val provider = cameraProvider ?: return@LaunchedEffect
+        if (!hasCameraPermission) return@LaunchedEffect
+
+        val preview = Preview.Builder().build().also {
+            it.surfaceProvider = previewView.surfaceProvider
+        }
+
+        val camSelector = LensDiscovery.buildSelector(activeLensOption)
+
+        if (captureMode == CaptureMode.PHOTO) {
+            runCatching { overlayEffectRef?.close() }
+            overlayEffectRef = null
+
+            val imgCap = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setFlashMode(flashMode)
+                .build()
+            imageCapture = imgCap
+
+            val groupBuilder = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addUseCase(imgCap)
+            previewView.viewPort?.let { groupBuilder.setViewPort(it) }
+
+            try {
+                provider.unbindAll()
+                val cam = provider.bindToLifecycle(lifecycleOwner, camSelector, groupBuilder.build())
+                activeCamera = cam
+                if (!isFrontSelected && selectedRearLens.physicalCameraId == null) {
+                    cam.cameraControl.setZoomRatio(selectedRearLens.zoomRatio)
+                }
+            } catch (_: Throwable) {
+                runCatching {
+                    provider.unbindAll()
+                    val fallback = if (isFrontSelected) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                    val cam = provider.bindToLifecycle(lifecycleOwner, fallback, preview, imgCap)
+                    activeCamera = cam
+                    if (!isFrontSelected) cam.cameraControl.setZoomRatio(selectedRearLens.zoomRatio)
+                }
+            }
+        } else {
+            val vidCap = videoCapture ?: run {
+                val selector = QualitySelector.fromOrderedList(
+                    listOf(Quality.FHD, Quality.HD, Quality.SD),
+                    FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                )
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(selector)
+                    .build()
+                VideoCapture.withOutput(recorder)
+            }
+            videoCapture = vidCap
+
+            runCatching { overlayEffectRef?.close() }
+            val effect = OverlayEffect(
+                CameraEffect.VIDEO_CAPTURE,
+                0,
+                overlayHandler
+            ) { /* handled safely */ }.apply {
+                setOnDrawListener { frame ->
+                    val canvas = frame.overlayCanvas
+                    canvas.drawColor(AndroidColor.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                    val snap = liveMetaRef.get()
+                    StampRenderer.drawStamp(canvas, canvas.width, canvas.height, snap)
+                    true
+                }
+            }
+            overlayEffectRef = effect
+
+            val groupBuilder = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addUseCase(vidCap)
+                .addEffect(effect)
+            previewView.viewPort?.let { groupBuilder.setViewPort(it) }
+
+            try {
+                provider.unbindAll()
+                val cam = provider.bindToLifecycle(lifecycleOwner, camSelector, groupBuilder.build())
+                activeCamera = cam
+                if (!isFrontSelected && selectedRearLens.physicalCameraId == null) {
+                    cam.cameraControl.setZoomRatio(selectedRearLens.zoomRatio)
+                }
+            } catch (_: Throwable) {
+                runCatching {
+                    provider.unbindAll()
+                    val fallback = if (isFrontSelected) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                    val fallbackGroup = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addUseCase(vidCap)
+                        .addEffect(effect)
+                        .build()
+                    val cam = provider.bindToLifecycle(lifecycleOwner, fallback, fallbackGroup)
+                    activeCamera = cam
+                    if (!isFrontSelected) cam.cameraControl.setZoomRatio(selectedRearLens.zoomRatio)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(selectedRearLens.zoomRatio, isFrontSelected) {
+        if (!isFrontSelected && selectedRearLens.physicalCameraId == null) {
+            activeCamera?.cameraControl?.setZoomRatio(selectedRearLens.zoomRatio)
+        }
+    }
+
+    LaunchedEffect(flashMode) {
+        imageCapture?.flashMode = flashMode
+        if (isRecording) {
+            activeCamera?.cameraControl?.enableTorch(flashMode == ImageCapture.FLASH_MODE_ON)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B0C0E))) {
+        if (hasCameraPermission) {
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("Camera permission is required", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = { permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.RECORD_AUDIO)) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE84A27))
+                ) {
+                    Text("Grant Camera Access", color = Color.White)
+                }
+            }
+        }
+
+        // Animated Tap-to-Focus Reticle Ring
+        focusTapOffset?.let { pt ->
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = Color(0xFFE84A27),
+                    radius = 34.dp.toPx(),
+                    center = pt,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 4.dp.toPx(),
+                    center = pt
+                )
+            }
+        }
+
+        // Top Bar (Flash, Mic in Video mode, GPS/REC Status, Import Photo, Edit GPS, Settings)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(
+                    onClick = {
+                        flashMode = when (flashMode) {
+                            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+                            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                            else -> ImageCapture.FLASH_MODE_OFF
+                        }
+                    },
+                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
+                ) {
+                    Icon(
+                        imageVector = when (flashMode) {
+                            ImageCapture.FLASH_MODE_AUTO -> Icons.Rounded.FlashAuto
+                            ImageCapture.FLASH_MODE_ON -> Icons.Rounded.FlashOn
+                            else -> Icons.Rounded.FlashOff
+                        },
+                        contentDescription = "Flash",
+                        tint = if (flashMode == ImageCapture.FLASH_MODE_ON) Color(0xFFE84A27) else Color.White
+                    )
+                }
+
+                if (captureMode == CaptureMode.VIDEO && !isRecording) {
+                    IconButton(
+                        onClick = { micEnabled = !micEnabled },
+                        modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
+                    ) {
+                        Icon(
+                            imageVector = if (micEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                            contentDescription = "Toggle Mic",
+                            tint = if (micEnabled) Color.White else Color(0xFFFF6B57)
+                        )
+                    }
+                }
+            }
+
+            if (isRecording) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (isPaused) Color(0xDD4B5563) else Color(0xDDE84A27))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val mins = recordingSeconds / 60
+                    val secs = recordingSeconds % 60
+                    val tag = if (isPaused) "PAUSED" else "REC"
+                    Text(
+                        text = String.format(Locale.US, "%s  %02d:%02d", tag, mins, secs),
+                        color = Color.White,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xAA101216))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+                        .clickable { showEditorSheet = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val dotColor = when (metadata.sourceMode) {
+                        CoordSourceMode.LIVE -> if (metadata.hasFix) Color(0xFF34D399) else Color(0xFFFBBF24)
+                        CoordSourceMode.LOCKED -> Color(0xFF60A5FA)
+                        CoordSourceMode.MANUAL -> Color(0xFFE84A27)
+                    }
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when (metadata.sourceMode) {
+                            CoordSourceMode.LIVE -> if (metadata.hasFix) "LIVE GPS" else "WAITING GPS"
+                            CoordSourceMode.LOCKED -> "GPS LOCKED"
+                            CoordSourceMode.MANUAL -> "MANUAL"
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(
+                    onClick = {
+                        if (!isRecording) {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    },
+                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Import Photo", tint = Color.White)
+                }
+                IconButton(
+                    onClick = { showEditorSheet = true },
+                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
+                ) {
+                    Icon(Icons.Rounded.EditLocationAlt, contentDescription = "Edit GPS", tint = Color.White)
+                }
+                IconButton(
+                    onClick = { showSettingsSheet = true },
+                    modifier = Modifier.clip(CircleShape).background(Color(0x99101216))
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Color.White)
+                }
+            }
+        }
+
+        // Bottom Controls Stack
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            @Suppress("UNUSED_EXPRESSION")
+            clockTick
+            LiveStampPill(
+                meta = metadata,
+                onEditClick = { showEditorSheet = true }
+            )
+
+            if (!isFrontSelected && rearLenses.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xA6101216))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    rearLenses.forEach { lens ->
+                        val selected = selectedRearLens.id == lens.id
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (selected) Color(0xFFE84A27) else Color.Transparent)
+                                .clickable { selectedRearLens = lens }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = lens.label,
+                                color = if (selected) Color.White else Color(0xFFD0D6E0),
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xA6101216))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(CaptureMode.PHOTO to "PHOTO", CaptureMode.VIDEO to "VIDEO").forEach { (mode, label) ->
+                    val active = captureMode == mode
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (active) Color(0xFF232730) else Color.Transparent)
+                            .clickable(enabled = !isRecording) { captureMode = mode }
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else Color(0xFF949CA9),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                }
+            }
+
+            // Shutter Row (Gallery or Pause | Shutter | Switch Camera)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isRecording) {
+                    IconButton(
+                        onClick = {
+                            if (isPaused) activeRecording?.resume() else activeRecording?.pause()
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xAA181B22))
+                            .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = if (isPaused) "Resume" else "Pause",
+                            tint = Color.White
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            val intent = if (lastSavedUri != null) {
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(lastSavedUri, if (captureMode == CaptureMode.VIDEO) "video/*" else "image/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            } else {
+                                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xAA181B22))
+                            .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Gallery", tint = Color.White)
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .border(3.5.dp, Color.White, CircleShape)
+                        .padding(6.dp)
+                        .clip(if (isRecording) RoundedCornerShape(10.dp) else CircleShape)
+                        .background(
+                            when {
+                                captureMode == CaptureMode.VIDEO -> Color(0xFFE84A27)
+                                isCapturingPhoto -> Color(0xFF9CA3AF)
+                                else -> Color(0xFFF4F4F0)
+                            }
+                        )
+                        .clickable {
+                            if (captureMode == CaptureMode.PHOTO) {
+                                val cap = imageCapture ?: return@clickable
+                                if (isCapturingPhoto) return@clickable
+                                isCapturingPhoto = true
+                                val snapMeta = metadata
+                                cap.takePicture(
+                                    ioExecutor,
+                                    object : ImageCapture.OnImageCapturedCallback() {
+                                        override fun onCaptureSuccess(image: ImageProxy) {
+                                            val bytes = try {
+                                                val buf = image.planes[0].buffer
+                                                ByteArray(buf.remaining()).also { buf.get(it) }
+                                            } finally {
+                                                image.close()
+                                            }
+                                            val saved = MediaStorageManager.saveStampedPhoto(context, bytes, snapMeta)
+                                            ContextCompat.getMainExecutor(context).execute {
+                                                isCapturingPhoto = false
+                                                if (saved != null) {
+                                                    lastSavedUri = saved
+                                                    Toast.makeText(context, "GPS-tagged photo saved", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, "Failed to save photo", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+
+                                        override fun onError(exception: ImageCaptureException) {
+                                            ContextCompat.getMainExecutor(context).execute {
+                                                isCapturingPhoto = false
+                                                Toast.makeText(context, "Capture error", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                )
+                            } else {
+                                if (isRecording) {
+                                    activeRecording?.stop()
+                                    activeRecording = null
+                                    activeCamera?.cameraControl?.enableTorch(false)
+                                } else {
+                                    val vidCap = videoCapture ?: return@clickable
+                                    val snapMeta = metadata
+                                    val outputOptions = MediaStoreOutputOptions.Builder(
+                                        context.contentResolver,
+                                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                                    )
+                                        .setContentValues(MediaStorageManager.buildVideoContentValues(snapMeta.effectiveTimestampMs()))
+                                        .apply {
+                                            MediaStorageManager.buildLocationForMetadata(snapMeta)?.let { setLocation(it) }
+                                        }
+                                        .build()
+
+                                    var pending = vidCap.output.prepareRecording(context, outputOptions)
+                                        .asPersistentRecording()
+                                    if (hasAudioPermission && micEnabled) {
+                                        pending = pending.withAudioEnabled()
+                                    }
+
+                                    if (flashMode == ImageCapture.FLASH_MODE_ON) {
+                                        activeCamera?.cameraControl?.enableTorch(true)
+                                    }
+
+                                    activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                                        when (event) {
+                                            is VideoRecordEvent.Start -> {
+                                                isRecording = true
+                                                isPaused = false
+                                                recordingSeconds = 0L
+                                            }
+                                            is VideoRecordEvent.Pause -> isPaused = true
+                                            is VideoRecordEvent.Resume -> isPaused = false
+                                            is VideoRecordEvent.Status -> {
+                                                recordingSeconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                                            }
+                                            is VideoRecordEvent.Finalize -> {
+                                                isRecording = false
+                                                isPaused = false
+                                                activeRecording = null
+                                                activeCamera?.cameraControl?.enableTorch(false)
+                                                if (!event.hasError()) {
+                                                    lastSavedUri = event.outputResults.outputUri
+                                                    Toast.makeText(context, "GPS-tagged video saved", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, "Video recording error", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                )
+
+                IconButton(
+                    onClick = {
+                        if (hasFrontCamera) isFrontSelected = !isFrontSelected
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xAA181B22))
+                        .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                ) {
+                    Icon(Icons.Rounded.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                }
+            }
+        }
+
+        if (showEditorSheet) {
+            MetadataEditorSheet(
+                current = metadata,
+                recentPlaces = recentPlaces,
+                onApply = { updated ->
+                    metadata = updated
+                    prefs.savePreferences(updated)
+                    prefs.pushRecentPlace(updated.placeName)
+                    recentPlaces = prefs.getRecentPlaces()
+                },
+                onDismiss = { showEditorSheet = false }
+            )
+        }
+
+        if (showSettingsSheet) {
+            StampSettingsSheet(
+                current = metadata,
+                onUpdate = { updated ->
+                    metadata = updated
+                    prefs.savePreferences(updated)
+                },
+                onDismiss = { showSettingsSheet = false }
+            )
+        }
+
+        importedPhotoUri?.let { uri ->
+            ImportPhotoStudio(
+                imageUri = uri,
+                baseMetadata = metadata,
+                recentPlaces = recentPlaces,
+                onSaved = { savedUri, usedPlace ->
+                    lastSavedUri = savedUri
+                    prefs.pushRecentPlace(usedPlace)
+                    recentPlaces = prefs.getRecentPlaces()
+                    importedPhotoUri = null
+                },
+                onClose = { importedPhotoUri = null }
+            )
+        }
+
+        if (showWelcome) {
+            WelcomeOverlay(onFinished = { showWelcome = false })
+        }
+    }
+}

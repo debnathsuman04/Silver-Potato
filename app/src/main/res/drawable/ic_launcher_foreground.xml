@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Precision viewfinder corner brackets (warm chalk) -->
+    <path
+        android:strokeColor="#F4F4F0"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="square"
+        android:fillColor="#00000000"
+        android:pathData="M29,40 L29,29 L40,29 M68,29 L79,29 L79,40 M79,68 L79,79 L68,79 M40,79 L29,79 L29,68" />
+    <!-- Geometric lens / coordinate ring -->
+    <path
+        android:strokeColor="#F4F4F0"
+        android:strokeWidth="3.4"
+        android:fillColor="#00000000"
+        android:pathData="M54,36 A18,18 0 1,1 53.99,36 Z" />
+    <!-- Cardinal reticle ticks -->
+    <path
+        android:strokeColor="#F4F4F0"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:pathData="M54,31 L54,37 M54,71 L54,77 M31,54 L37,54 M71,54 L77,54" />
+    <!-- Signal-vermilion precision GPS lock point -->
+    <path
+        android:fillColor="#E84A27"
+        android:pathData="M54,48 A6,6 0 1,1 53.99,48 Z" />
+</vector>
