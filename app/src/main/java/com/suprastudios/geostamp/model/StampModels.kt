@@ -154,6 +154,26 @@ data class StampMetadata(
         }
 
         // Pure offline WGS84 -> UTM converter for field engineers & surveyors
+        fun encodePlusCode(latIn: Double, lonIn: Double): String {
+            if (!latIn.isFinite() || !lonIn.isFinite() || (latIn == 0.0 && lonIn == 0.0)) return ""
+            val alphabet = "23456789CFGHJMPQRVWX"
+            var lat = (latIn.coerceIn(-90.0, 89.999999) + 90.0)
+            var lon = ((lonIn + 180.0) % 360.0 + 360.0) % 360.0
+            val sb = StringBuilder(11)
+            val resolutions = doubleArrayOf(20.0, 1.0, 0.05, 0.0025, 0.000125)
+            for (i in resolutions.indices) {
+                val res = resolutions[i]
+                val latDigit = floor(lat / res).toInt().coerceIn(0, 19)
+                val lonDigit = floor(lon / res).toInt().coerceIn(0, 19)
+                lat -= latDigit * res
+                lon -= lonDigit * res
+                sb.append(alphabet[latDigit])
+                sb.append(alphabet[lonDigit])
+                if (i == 3) sb.append('+')
+            }
+            return sb.toString()
+        }
+
         fun formatUtm(latIn: Double, lonIn: Double): String {
             val lat = latIn.coerceIn(-80.0, 84.0)
             val lon = lonIn.coerceIn(-180.0, 180.0)

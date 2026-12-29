@@ -153,7 +153,7 @@ fun WelcomeOverlay(onFinished: () -> Unit) {
                             start = Offset(sx, sy),
                             end = Offset(ex, ey),
                             strokeWidth = if (isCardinal) 3f else 1.5f,
-                            strokeCap = StrokeCap.Round
+                            cap = StrokeCap.Round
                         )
                     }
                 }
