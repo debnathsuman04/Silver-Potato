@@ -89,6 +89,7 @@ fun ImportPhotoStudio(
     var isSaving by remember { mutableStateOf(false) }
 
     var placeText by remember { mutableStateOf(baseMetadata.placeName) }
+    var noteText by remember { mutableStateOf(baseMetadata.projectNote) }
     var latText by remember { mutableStateOf(String.format(Locale.US, "%.6f", baseMetadata.latitude)) }
     var lonText by remember { mutableStateOf(String.format(Locale.US, "%.6f", baseMetadata.longitude)) }
     var altText by remember {
@@ -97,6 +98,12 @@ fun ImportPhotoStudio(
     var customTs by remember { mutableLongStateOf(baseMetadata.effectiveTimestampMs()) }
     var style by remember { mutableStateOf(baseMetadata.style) }
     var coordFormat by remember { mutableStateOf(baseMetadata.coordFormat) }
+    var showQr by remember { mutableStateOf(baseMetadata.showQrCode) }
+    var targetSizeKb by remember { mutableStateOf(baseMetadata.targetSizeKb) }
+    var customSizeText by remember { mutableStateOf(baseMetadata.targetSizeKb?.toString() ?: "") }
+    var isCustomSizeMode by remember {
+        mutableStateOf(baseMetadata.targetSizeKb != null && baseMetadata.targetSizeKb !in listOf(1024, 500, 200, 100))
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(imageUri) {
@@ -117,7 +124,7 @@ fun ImportPhotoStudio(
         }
     }
 
-    val previewMeta = remember(placeText, latText, lonText, altText, customTs, style, coordFormat, baseMetadata) {
+    val previewMeta = remember(placeText, noteText, latText, lonText, altText, customTs, style, coordFormat, showQr, targetSizeKb, isCustomSizeMode, customSizeText, baseMetadata) {
         val lat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0) ?: baseMetadata.latitude
         val lon = StampMetadata.parseSafeDouble(lonText, -180.0, 180.0) ?: baseMetadata.longitude
         val alt = if (altText.isBlank()) null else StampMetadata.parseSafeDouble(altText, -500.0, 12000.0)
@@ -129,10 +136,13 @@ fun ImportPhotoStudio(
             altitudeMeters = alt,
             accuracyMeters = null,
             placeName = StampMetadata.sanitizePlaceName(placeText),
+            projectNote = StampMetadata.sanitizePlaceName(noteText).take(60),
             useCustomTime = true,
             customTimestampMs = customTs,
             style = style,
-            coordFormat = coordFormat
+            coordFormat = coordFormat,
+            showQrCode = showQr,
+            targetSizeKb = if (isCustomSizeMode) customSizeText.toIntOrNull()?.coerceIn(50, 10240) else targetSizeKb
         )
     }
 
@@ -262,7 +272,7 @@ fun ImportPhotoStudio(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(CoordFormat.DECIMAL to "Decimal", CoordFormat.DMS to "DMS").forEach { (fmt, label) ->
+                listOf(CoordFormat.DECIMAL to "Decimal", CoordFormat.DMS to "DMS", CoordFormat.UTM to "UTM").forEach { (fmt, label) ->
                     val selected = coordFormat == fmt
                     Box(
                         modifier = Modifier
@@ -279,11 +289,41 @@ fun ImportPhotoStudio(
                 }
             }
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF181C22))
+                    .border(1.dp, if (showQr) Color(0xFFE84A27) else Color(0xFF2B313B), RoundedCornerShape(10.dp))
+                    .clickable { showQr = !showQr }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Embed Scannable Location QR Code", color = Color.White, fontSize = 12.sp)
+                Text(
+                    text = if (showQr) "ON" else "OFF",
+                    color = if (showQr) Color(0xFFE84A27) else Color(0xFF8F98A8),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             OutlinedTextField(
                 value = placeText,
                 onValueChange = { placeText = it.take(80) },
                 label = { Text("Place Name / Address") },
                 placeholder = { Text("e.g., Bakshirhat, West Bengal, India", color = Color(0xFF667080)) },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = { noteText = it.take(60) },
+                label = { Text("Project / Site Note (optional)") },
+                placeholder = { Text("e.g., Site #04 · North Boundary", color = Color(0xFF667080)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth()
@@ -397,9 +437,39 @@ fun ImportPhotoStudio(
                 }
             }
 
+            SmartFileSizeSelector(
+                targetSizeKb = targetSizeKb,
+                isCustomMode = isCustomSizeMode,
+                customSizeText = customSizeText,
+                fieldColors = fieldColors,
+                onSelectPreset = { kb, customMode ->
+                    isCustomSizeMode = customMode
+                    if (!customMode) {
+                        targetSizeKb = kb
+                        customSizeText = kb?.toString() ?: ""
+                    } else {
+                        val parsed = customSizeText.toIntOrNull()?.coerceIn(50, 10240)
+                        targetSizeKb = parsed ?: 300
+                        if (customSizeText.isBlank()) customSizeText = "300"
+                    }
+                },
+                onCustomTextChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(5)
+                    customSizeText = digits
+                    targetSizeKb = digits.toIntOrNull()?.coerceIn(50, 10240)
+                }
+            )
+
             errorMsg?.let { Text(it, color = Color(0xFFFF6B57), fontSize = 12.sp) }
 
             Spacer(modifier = Modifier.height(4.dp))
+
+            val activeKb = if (isCustomSizeMode) customSizeText.toIntOrNull()?.coerceIn(50, 10240) else targetSizeKb
+            val sizeLabel = when {
+                activeKb == null -> "Full Res"
+                activeKb >= 1024 && activeKb % 1024 == 0 -> "Smart ≤${activeKb / 1024} MB"
+                else -> "Smart ≤$activeKb KB"
+            }
 
             Button(
                 enabled = !isSaving,
@@ -411,15 +481,19 @@ fun ImportPhotoStudio(
                         return@Button
                     }
                     isSaving = true
-                    val finalMeta = previewMeta.copy(latitude = lat, longitude = lon)
+                    val finalMeta = previewMeta.copy(latitude = lat, longitude = lon, targetSizeKb = activeKb)
                     scope.launch {
-                        val savedUri = withContext(Dispatchers.IO) {
+                        val result = withContext(Dispatchers.IO) {
                             MediaStorageManager.saveStampedImportedPhoto(context, imageUri, finalMeta)
                         }
                         isSaving = false
-                        if (savedUri != null) {
-                            Toast.makeText(context, "GPS-tagged photo saved to DCIM/GeoStamp", Toast.LENGTH_SHORT).show()
-                            onSaved(savedUri, finalMeta.placeName)
+                        if (result != null) {
+                            Toast.makeText(
+                                context,
+                                "Saved GPS photo (${result.sizeKb} KB) to DCIM/GeoStamp",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            onSaved(result.uri, finalMeta.placeName)
                         } else {
                             errorMsg = "Could not save photo. Try another image."
                         }
@@ -432,7 +506,7 @@ fun ImportPhotoStudio(
                     .height(50.dp)
             ) {
                 Text(
-                    text = if (isSaving) "Saving Full-Res GPS Photo..." else "Save GPS-Tagged Photo",
+                    text = if (isSaving) "Optimizing & Saving ($sizeLabel)..." else "Export GPS Photo · $sizeLabel",
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold
                 )

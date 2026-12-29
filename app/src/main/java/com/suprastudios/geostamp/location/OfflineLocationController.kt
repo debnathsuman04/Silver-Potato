@@ -11,11 +11,13 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import kotlin.math.abs
 
 class OfflineLocationController(
     context: Context,
     private val onLocationUpdate: (Location) -> Unit,
-    private val onBearingUpdate: (Float) -> Unit
+    private val onBearingUpdate: (Float) -> Unit,
+    private val onRollUpdate: (Float) -> Unit
 ) {
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -26,6 +28,7 @@ class OfflineLocationController(
     private val rotMatrix = FloatArray(9)
     private val orientation = FloatArray(3)
     private var lastBearingSent = -999f
+    private var lastRollSent = -999f
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -43,9 +46,14 @@ class OfflineLocationController(
                 SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
                 SensorManager.getOrientation(rotMatrix, orientation)
                 val deg = ((Math.toDegrees(orientation[0].toDouble()).toFloat() + 360f) % 360f)
-                if (kotlin.math.abs(deg - lastBearingSent) >= 2f) {
+                if (abs(deg - lastBearingSent) >= 2f) {
                     lastBearingSent = deg
                     onBearingUpdate(deg)
+                }
+                val roll = Math.toDegrees(orientation[2].toDouble()).toFloat().coerceIn(-45f, 45f)
+                if (abs(roll - lastRollSent) >= 0.5f) {
+                    lastRollSent = roll
+                    onRollUpdate(roll)
                 }
             }
         }
@@ -54,11 +62,11 @@ class OfflineLocationController(
 
     @SuppressLint("MissingPermission")
     fun start(hasLocationPermission: Boolean) {
-        if (hasLocationPermission && !listeningLocation && locationManager != null) {
+        val lm = locationManager
+        if (hasLocationPermission && !listeningLocation && lm != null) {
             try {
-                // Seed immediately with last known hardware fix if available
-                val lastGps = runCatching { locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
-                val lastNet = runCatching { locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+                val lastGps = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+                val lastNet = runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
                 val bestLast = when {
                     lastGps != null && lastNet != null -> if (lastGps.time >= lastNet.time) lastGps else lastNet
                     lastGps != null -> lastGps
@@ -66,8 +74,8 @@ class OfflineLocationController(
                 }
                 if (bestLast != null) onLocationUpdate(bestLast)
 
-                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
                         1000L,
                         0.5f,
@@ -75,8 +83,8 @@ class OfflineLocationController(
                         Looper.getMainLooper()
                     )
                 }
-                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    locationManager.requestLocationUpdates(
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(
                         LocationManager.NETWORK_PROVIDER,
                         2500L,
                         2f,
@@ -92,19 +100,23 @@ class OfflineLocationController(
             }
         }
 
-        if (!listeningCompass && sensorManager != null && rotationSensor != null) {
-            sensorManager.registerListener(sensorListener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+        val sm = sensorManager
+        val rs = rotationSensor
+        if (!listeningCompass && sm != null && rs != null) {
+            sm.registerListener(sensorListener, rs, SensorManager.SENSOR_DELAY_UI)
             listeningCompass = true
         }
     }
 
     fun stop() {
-        if (listeningLocation && locationManager != null) {
-            runCatching { locationManager.removeUpdates(locationListener) }
+        val lm = locationManager
+        if (listeningLocation && lm != null) {
+            runCatching { lm.removeUpdates(locationListener) }
             listeningLocation = false
         }
-        if (listeningCompass && sensorManager != null) {
-            runCatching { sensorManager.unregisterListener(sensorListener) }
+        val sm = sensorManager
+        if (listeningCompass && sm != null) {
+            runCatching { sm.unregisterListener(sensorListener) }
             listeningCompass = false
         }
     }

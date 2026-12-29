@@ -70,8 +70,14 @@ fun MetadataEditorSheet(
         mutableStateOf(current.altitudeMeters?.let { String.format(Locale.US, "%.1f", it) } ?: "")
     }
     var placeText by remember { mutableStateOf(current.placeName) }
+    var noteText by remember { mutableStateOf(current.projectNote) }
     var useCustomTime by remember { mutableStateOf(current.useCustomTime) }
     var customTs by remember { mutableLongStateOf(current.effectiveTimestampMs()) }
+    var targetSizeKb by remember { mutableStateOf(current.targetSizeKb) }
+    var customSizeText by remember { mutableStateOf(current.targetSizeKb?.toString() ?: "") }
+    var isCustomSizeMode by remember {
+        mutableStateOf(current.targetSizeKb != null && current.targetSizeKb !in listOf(1024, 500, 200, 100))
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -104,7 +110,6 @@ fun MetadataEditorSheet(
                 color = Color(0xFFF4F4F0)
             )
 
-            // 3-State Coordinate Mode Selector
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -134,7 +139,6 @@ fun MetadataEditorSheet(
                 }
             }
 
-            // Place Name Input
             OutlinedTextField(
                 value = placeText,
                 onValueChange = { placeText = it.take(80) },
@@ -145,7 +149,6 @@ fun MetadataEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Offline Recent Places Quick Chips
             if (recentPlaces.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -168,7 +171,16 @@ fun MetadataEditorSheet(
                 }
             }
 
-            // Latitude & Longitude Inputs (auto-switch to Manual if user edits)
+            OutlinedTextField(
+                value = noteText,
+                onValueChange = { noteText = it.take(60) },
+                label = { Text("Project / Site Note (optional)") },
+                placeholder = { Text("e.g., Site #04 · North Boundary", color = Color(0xFF667080)) },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -201,7 +213,6 @@ fun MetadataEditorSheet(
                 )
             }
 
-            // Optional Altitude Override
             OutlinedTextField(
                 value = altText,
                 onValueChange = {
@@ -215,7 +226,6 @@ fun MetadataEditorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Custom Date & Time Section
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -296,6 +306,29 @@ fun MetadataEditorSheet(
                 }
             }
 
+            SmartFileSizeSelector(
+                targetSizeKb = targetSizeKb,
+                isCustomMode = isCustomSizeMode,
+                customSizeText = customSizeText,
+                fieldColors = fieldColors,
+                onSelectPreset = { kb, customMode ->
+                    isCustomSizeMode = customMode
+                    if (!customMode) {
+                        targetSizeKb = kb
+                        customSizeText = kb?.toString() ?: ""
+                    } else {
+                        val parsed = customSizeText.toIntOrNull()?.coerceIn(50, 10240)
+                        targetSizeKb = parsed ?: 300
+                        if (customSizeText.isBlank()) customSizeText = "300"
+                    }
+                },
+                onCustomTextChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(5)
+                    customSizeText = digits
+                    targetSizeKb = digits.toIntOrNull()?.coerceIn(50, 10240)
+                }
+            )
+
             errorMsg?.let { err ->
                 Text(text = err, color = Color(0xFFFF6B57), fontSize = 12.sp)
             }
@@ -303,6 +336,7 @@ fun MetadataEditorSheet(
             Button(
                 onClick = {
                     val cleanPlace = StampMetadata.sanitizePlaceName(placeText)
+                    val cleanNote = StampMetadata.sanitizePlaceName(noteText).take(60)
                     if (sourceMode == CoordSourceMode.MANUAL) {
                         val parsedLat = StampMetadata.parseSafeDouble(latText, -90.0, 90.0)
                         val parsedLon = StampMetadata.parseSafeDouble(lonText, -180.0, 180.0)
@@ -320,8 +354,10 @@ fun MetadataEditorSheet(
                                 altitudeMeters = parsedAlt,
                                 accuracyMeters = null,
                                 placeName = cleanPlace,
+                                projectNote = cleanNote,
                                 useCustomTime = useCustomTime,
-                                customTimestampMs = customTs
+                                customTimestampMs = customTs,
+                                targetSizeKb = if (isCustomSizeMode) customSizeText.toIntOrNull()?.coerceIn(50, 10240) else targetSizeKb
                             )
                         )
                     } else {
@@ -329,8 +365,10 @@ fun MetadataEditorSheet(
                             current.copy(
                                 sourceMode = sourceMode,
                                 placeName = cleanPlace,
+                                projectNote = cleanNote,
                                 useCustomTime = useCustomTime,
-                                customTimestampMs = customTs
+                                customTimestampMs = customTs,
+                                targetSizeKb = if (isCustomSizeMode) customSizeText.toIntOrNull()?.coerceIn(50, 10240) else targetSizeKb
                             )
                         )
                     }
@@ -355,6 +393,8 @@ fun MetadataEditorSheet(
 fun StampSettingsSheet(
     current: StampMetadata,
     onUpdate: (StampMetadata) -> Unit,
+    onBatchImportClick: () -> Unit,
+    onPdfReportClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -370,14 +410,39 @@ fun StampSettingsSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Stamp & Capture Settings",
+                text = "Stamp, Quality & Field Tools",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color(0xFFF4F4F0)
             )
+
+            // Quick Batch & Report Actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onBatchImportClick()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Batch GPS-Tag", color = Color(0xFFE84A27), fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onPdfReportClick()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("PDF Site Report", color = Color.White, fontSize = 12.sp)
+                }
+            }
 
             Text("Stamp Layout", color = Color(0xFF9AA3B2), fontSize = 12.sp)
             Row(
@@ -410,7 +475,11 @@ fun StampSettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(CoordFormat.DECIMAL to "Decimal (26.3214° N)", CoordFormat.DMS to "DMS (26°19'17"N)").forEach { (fmt, label) ->
+                listOf(
+                    CoordFormat.DECIMAL to "Decimal",
+                    CoordFormat.DMS to "DMS",
+                    CoordFormat.UTM to "UTM"
+                ).forEach { (fmt, label) ->
                     val selected = current.coordFormat == fmt
                     Box(
                         modifier = Modifier
@@ -424,11 +493,19 @@ fun StampSettingsSheet(
                         Text(
                             text = label,
                             color = if (selected) Color.White else Color(0xFFB8C0CE),
-                            fontSize = 11.5.sp
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
             }
+
+            SettingToggleRow(
+                title = "Scannable Location QR Code",
+                subtitle = "Embeds offline geo: QR code inside Standard GPS Pill",
+                checked = current.showQrCode,
+                onCheckedChange = { onUpdate(current.copy(showQrCode = it)) }
+            )
 
             SettingToggleRow(
                 title = "Show Altitude & GPS Accuracy",
@@ -445,10 +522,31 @@ fun StampSettingsSheet(
             )
 
             SettingToggleRow(
-                title = "Show [MANUAL] Indicator",
-                subtitle = "Labels stamps when coordinates or time were edited",
-                checked = current.showManualBadge,
-                onCheckedChange = { onUpdate(current.copy(showManualBadge = it)) }
+                title = "Live Horizon Spirit Level",
+                subtitle = "Precision roll bar turns emerald when camera is level",
+                checked = current.showHorizonLevel,
+                onCheckedChange = { onUpdate(current.copy(showHorizonLevel = it)) }
+            )
+
+            SettingToggleRow(
+                title = "Rule-of-Thirds Grid",
+                subtitle = "Shows subtle 3×3 framing guide on camera preview",
+                checked = current.showGrid,
+                onCheckedChange = { onUpdate(current.copy(showGrid = it)) }
+            )
+
+            SettingToggleRow(
+                title = "50 Hz Indoor Antibanding",
+                subtitle = "Eliminates horizontal LED flicker lines indoors",
+                checked = current.antibanding50Hz,
+                onCheckedChange = { onUpdate(current.copy(antibanding50Hz = it)) }
+            )
+
+            SettingToggleRow(
+                title = "Lossless PNG Export",
+                subtitle = "Zero JPEG compression loss (larger files, no EXIF)",
+                checked = current.losslessPng,
+                onCheckedChange = { onUpdate(current.copy(losslessPng = it)) }
             )
 
             SettingToggleRow(
@@ -458,8 +556,15 @@ fun StampSettingsSheet(
                 onCheckedChange = { onUpdate(current.copy(saveCleanCopy = it)) }
             )
 
+            SettingToggleRow(
+                title = "Show [MANUAL] Indicator",
+                subtitle = "Labels stamps when coordinates or time were edited",
+                checked = current.showManualBadge,
+                onCheckedChange = { onUpdate(current.copy(showManualBadge = it)) }
+            )
+
             Text(
-                text = "GeoStamp v1.0.0 · 100% Offline · Zero Internet Permission · SuPra Studios",
+                text = "GeoStamp v1.1.0 · Volume Keys = Shutter · 100% Offline · SuPra Studios",
                 color = Color(0xFF6B7382),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace
@@ -495,5 +600,103 @@ private fun SettingToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFFE84A27))
         )
+    }
+}
+
+
+@Composable
+fun SmartFileSizeSelector(
+    targetSizeKb: Int?,
+    isCustomMode: Boolean,
+    customSizeText: String,
+    fieldColors: androidx.compose.material3.TextFieldColors,
+    onSelectPreset: (Int?, Boolean) -> Unit,
+    onCustomTextChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1A1E24))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Preferred Export File Size",
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = "Smart Quality",
+                color = Color(0xFF34D399),
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Text(
+            text = "Edge-preserving perceptual sizing keeps low-KB photos & GPS text razor-sharp.",
+            color = Color(0xFF8F98A8),
+            fontSize = 10.8.sp
+        )
+
+        val presets = listOf(
+            Triple<String, Int?, Boolean>("Full", null, false),
+            Triple<String, Int?, Boolean>("1 MB", 1024, false),
+            Triple<String, Int?, Boolean>("500 KB", 500, false),
+            Triple<String, Int?, Boolean>("200 KB", 200, false),
+            Triple<String, Int?, Boolean>("100 KB", 100, false),
+            Triple<String, Int?, Boolean>("Custom", -1, true)
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            presets.forEach { (label, kb, customFlag) ->
+                val selected = if (customFlag) isCustomMode else (!isCustomMode && targetSizeKb == kb)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (selected) Color(0xFFE84A27) else Color(0xFF232832))
+                        .border(
+                            1.dp,
+                            if (selected) Color(0xFFE84A27) else Color(0xFF323946),
+                            RoundedCornerShape(9.dp)
+                        )
+                        .clickable { onSelectPreset(if (customFlag) null else kb, customFlag) }
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) Color.White else Color(0xFFC5CCD8),
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        if (isCustomMode) {
+            OutlinedTextField(
+                value = customSizeText,
+                onValueChange = onCustomTextChange,
+                label = { Text("Custom Max Size in KB (50 – 10240)") },
+                placeholder = { Text("e.g., 300", color = Color(0xFF667080)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }

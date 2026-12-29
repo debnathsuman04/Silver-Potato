@@ -87,5 +87,5 @@ jobs:
       - name: Upload GeoStamp APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GeoStamp-v1.0.0-release-apk
+          name: GeoStamp-v1.1.0-release-apk
           path: app/build/outputs/apk/release/*.apk

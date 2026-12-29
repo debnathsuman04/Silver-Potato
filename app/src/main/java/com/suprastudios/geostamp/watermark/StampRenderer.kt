@@ -6,12 +6,18 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import com.suprastudios.geostamp.model.CoordSourceMode
 import com.suprastudios.geostamp.model.StampMetadata
 import com.suprastudios.geostamp.model.StampStyle
 import java.util.Locale
 
 object StampRenderer {
+
+    private var cachedQrText: String = ""
+    private var cachedQrMatrix: com.google.zxing.common.BitMatrix? = null
 
     fun drawStamp(canvas: Canvas, width: Int, height: Int, meta: StampMetadata) {
         if (width <= 0 || height <= 0) return
@@ -26,16 +32,16 @@ object StampRenderer {
         val unit = minOf(w, h).toFloat()
         val margin = unit * 0.034f
         val isLandscape = w > h
-        // Keep pill proportional on landscape photos instead of over-stretching across 16:9
-        val maxCardW = if (isLandscape) minOf(w - margin * 2f, unit * 1.18f) else (w - margin * 2f)
-        val pad = unit * 0.025f
-        val mapSize = unit * 0.175f
+        val maxCardW = if (isLandscape) minOf(w - margin * 2f, unit * 1.22f) else (w - margin * 2f)
+        val pad = unit * 0.024f
+        val mapSize = unit * 0.172f
+        val qrSize = if (meta.showQrCode) unit * 0.135f else 0f
         val radius = unit * 0.030f
 
-        val titleSize = unit * 0.033f
-        val coordSize = unit * 0.0235f
-        val subSize = unit * 0.021f
-        val lineGap = unit * 0.010f
+        val titleSize = unit * 0.032f
+        val coordSize = unit * 0.023f
+        val subSize = unit * 0.0205f
+        val lineGap = unit * 0.0095f
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -52,6 +58,11 @@ object StampRenderer {
             textSize = subSize
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
+        val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FDE68A")
+            textSize = subSize
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+        }
         val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E84A27")
             textSize = subSize * 0.88f
@@ -60,31 +71,34 @@ object StampRenderer {
 
         val left = if (isLandscape) margin else (w - maxCardW) / 2f
         val right = left + maxCardW
-        val textX = left + pad + mapSize + (pad * 0.88f)
-        val maxTextWidth = (right - pad - textX).coerceAtLeast(unit * 0.25f)
+        val textX = left + pad + mapSize + (pad * 0.85f)
+        val rightTextBound = if (meta.showQrCode) (right - pad - qrSize - pad * 0.6f) else (right - pad)
+        val maxTextWidth = (rightTextBound - textX).coerceAtLeast(unit * 0.25f)
 
-        // Wrap Place Name cleanly up to 2 lines so full addresses stay readable
         val placeLines = wrapText(meta.displayPlace(), titlePaint, maxTextWidth, maxLines = 2)
         val extraMetrics = buildExtraMetricsLine(meta)
+        val noteLine = meta.projectNote.trim()
 
         val placeHeight = placeLines.size * titleSize + (placeLines.size - 1) * (lineGap * 0.65f)
         val textBlockHeight = placeHeight +
             lineGap + coordSize +
             (if (extraMetrics.isNotEmpty()) lineGap + subSize else 0f) +
+            (if (noteLine.isNotEmpty()) lineGap + subSize else 0f) +
             lineGap + subSize + (lineGap * 0.4f)
 
-        val cardHeight = maxOf(mapSize, textBlockHeight) + (pad * 2f)
+        val cardHeight = maxOf(mapSize, qrSize, textBlockHeight) + (pad * 2f)
         val top = h - margin - cardHeight
         val bottom = top + cardHeight
         val cardRect = RectF(left, top, right, bottom)
 
-        // Authentic translucent dark GPS camera pill with subtle drop shadow & crisp hairline
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(95, 0, 0, 0)
             style = Paint.Style.FILL
         }
-        val shadowRect = RectF(left, top + unit * 0.006f, right, bottom + unit * 0.006f)
-        canvas.drawRoundRect(shadowRect, radius, radius, shadowPaint)
+        canvas.drawRoundRect(
+            RectF(left, top + unit * 0.006f, right, bottom + unit * 0.006f),
+            radius, radius, shadowPaint
+        )
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(214, 13, 16, 21)
@@ -103,7 +117,14 @@ object StampRenderer {
         val mapTop = top + (cardHeight - mapSize) / 2f
         drawOfflineMapTile(canvas, RectF(mapLeft, mapTop, mapLeft + mapSize, mapTop + mapSize), radius * 0.58f, unit)
 
-        // Right text column
+        // Optional right scannable offline Location QR Code
+        if (meta.showQrCode) {
+            val qrLeft = right - pad - qrSize
+            val qrTop = top + (cardHeight - qrSize) / 2f
+            drawOfflineQrCode(canvas, RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize), meta.geoUri(), radius * 0.35f)
+        }
+
+        // Center text column
         var curY = top + pad + titleSize * 0.90f
         placeLines.forEachIndexed { idx, line ->
             if (idx > 0) curY += titleSize + (lineGap * 0.65f)
@@ -111,12 +132,16 @@ object StampRenderer {
         }
 
         curY += coordSize + lineGap
-        val coordLine = "Lat ${meta.formattedLat()}  Long ${meta.formattedLon()}"
-        canvas.drawText(ellipsize(coordLine, coordPaint, maxTextWidth), textX, curY, coordPaint)
+        canvas.drawText(ellipsize(meta.formattedCoordLine(), coordPaint, maxTextWidth), textX, curY, coordPaint)
 
         if (extraMetrics.isNotEmpty()) {
             curY += subSize + lineGap
             canvas.drawText(ellipsize(extraMetrics, subPaint, maxTextWidth), textX, curY, subPaint)
+        }
+
+        if (noteLine.isNotEmpty()) {
+            curY += subSize + lineGap
+            canvas.drawText(ellipsize(noteLine, notePaint, maxTextWidth), textX, curY, notePaint)
         }
 
         curY += subSize + lineGap
@@ -128,9 +153,43 @@ object StampRenderer {
         val dateLine = "${meta.formattedDateTime()}$badge"
         val brandText = "GeoStamp"
         val brandW = brandPaint.measureText(brandText)
-        val dateMaxW = (maxTextWidth - brandW - pad * 0.55f).coerceAtLeast(maxTextWidth * 0.62f)
+        val dateMaxW = (maxTextWidth - brandW - pad * 0.45f).coerceAtLeast(maxTextWidth * 0.60f)
         canvas.drawText(ellipsize(dateLine, subPaint, dateMaxW), textX, curY, subPaint)
-        canvas.drawText(brandText, right - pad - brandW, curY, brandPaint)
+        canvas.drawText(brandText, rightTextBound - brandW, curY, brandPaint)
+    }
+
+    private fun drawOfflineQrCode(canvas: Canvas, rect: RectF, payload: String, radius: Float) {
+        val whiteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        canvas.drawRoundRect(rect, radius, radius, whiteBg)
+
+        val matrix = synchronized(this) {
+            if (cachedQrText == payload && cachedQrMatrix != null) {
+                cachedQrMatrix
+            } else {
+                val created = runCatching {
+                    val hints = mapOf(EncodeHintType.MARGIN to 1)
+                    QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 25, 25, hints)
+                }.getOrNull()
+                cachedQrText = payload
+                cachedQrMatrix = created
+                created
+            }
+        } ?: return
+
+        val black = Paint().apply { color = Color.parseColor("#0D0E10") }
+        val innerPad = rect.width() * 0.08f
+        val drawW = rect.width() - innerPad * 2f
+        val cellW = drawW / matrix.width.toFloat()
+        val cellH = drawW / matrix.height.toFloat()
+        for (y in 0 until matrix.height) {
+            for (x in 0 until matrix.width) {
+                if (matrix.get(x, y)) {
+                    val l = rect.left + innerPad + x * cellW
+                    val t = rect.top + innerPad + y * cellH
+                    canvas.drawRect(l, t, l + cellW + 0.5f, t + cellH + 0.5f, black)
+                }
+            }
+        }
     }
 
     private fun drawOfflineMapTile(canvas: Canvas, rect: RectF, radius: Float, unit: Float) {
@@ -144,7 +203,6 @@ object StampRenderer {
         val clipPath = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
         canvas.clipPath(clipPath)
 
-        // Subtle green park block & river bend for authentic GPS map card appearance (100% offline vector)
         val parkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#213831")
             style = Paint.Style.FILL
@@ -169,7 +227,6 @@ object StampRenderer {
         }
         canvas.drawPath(river, waterPaint)
 
-        // Clean architectural street grid
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#2E3B4C")
             strokeWidth = maxOf(1.2f, unit * 0.002f)
@@ -180,14 +237,12 @@ object StampRenderer {
             canvas.drawLine(rect.left, rect.top + step * i, rect.right, rect.top + step * i, gridPaint)
         }
 
-        // Primary arterial road
         val roadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#4B5B70")
             strokeWidth = maxOf(2.4f, unit * 0.0046f)
         }
         canvas.drawLine(rect.left, rect.bottom - step * 1.05f, rect.right, rect.top + step * 1.05f, roadPaint)
 
-        // Classic teardrop GPS pin centered on the tile
         val cx = rect.centerX()
         val cy = rect.centerY() - rect.height() * 0.05f
         val pinR = rect.width() * 0.135f
@@ -217,7 +272,6 @@ object StampRenderer {
         }
         canvas.drawCircle(cx, cy, pinR * 0.38f, innerDot)
 
-        // North marker & micro GPS label
         val nPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#C2CCD9")
             textSize = rect.width() * 0.145f
@@ -274,7 +328,7 @@ object StampRenderer {
         var y = top + padY + titleSize * 0.9f
         canvas.drawText(ellipsize(meta.displayPlace(), titlePaint, maxW), padX, y, titlePaint)
         y += monoSize + unit * 0.01f
-        val coord = "${meta.formattedLat()}  /  ${meta.formattedLon()}" +
+        val coord = meta.formattedCoordLine() +
             buildExtraMetricsLine(meta).let { if (it.isNotEmpty()) "   $it" else "" }
         canvas.drawText(ellipsize(coord, monoPaint, maxW), padX, y, monoPaint)
         y += monoSize + unit * 0.01f
@@ -302,7 +356,7 @@ object StampRenderer {
 
         val maxTextW = (w * 0.72f)
         val l1 = ellipsize(meta.displayPlace(), titlePaint, maxTextW)
-        val l2 = ellipsize("${meta.formattedLat()}  ${meta.formattedLon()}", subPaint, maxTextW)
+        val l2 = ellipsize(meta.formattedCoordLine(), subPaint, maxTextW)
         val l3 = ellipsize(meta.formattedDateTime(), subPaint, maxTextW)
 
         val boxW = maxOf(titlePaint.measureText(l1), subPaint.measureText(l2), subPaint.measureText(l3)) + pad * 2f
@@ -340,7 +394,8 @@ object StampRenderer {
         val words = text.split(" ")
         val lines = mutableListOf<String>()
         var current = ""
-        for (word in words) {
+        for (i in words.indices) {
+            val word = words[i]
             val candidate = if (current.isEmpty()) word else "$current $word"
             if (paint.measureText(candidate) <= maxWidth) {
                 current = candidate
@@ -348,8 +403,7 @@ object StampRenderer {
                 if (current.isNotEmpty()) {
                     lines.add(current)
                     if (lines.size == maxLines - 1) {
-                        val restIndex = words.indexOf(word)
-                        val remaining = words.subList(restIndex, words.size).joinToString(" ")
+                        val remaining = words.subList(i, words.size).joinToString(" ")
                         lines.add(ellipsize(remaining, paint, maxWidth))
                         return lines
                     }

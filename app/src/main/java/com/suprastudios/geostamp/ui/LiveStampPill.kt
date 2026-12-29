@@ -84,7 +84,7 @@ fun LiveStampPill(
             }
 
             Text(
-                text = "Lat ${meta.formattedLat()}  Long ${meta.formattedLon()}",
+                text = meta.formattedCoordLine(),
                 color = Color(0xFFE6EAF0),
                 fontSize = 10.5.sp,
                 fontFamily = FontFamily.Monospace,
@@ -106,6 +106,16 @@ fun LiveStampPill(
                 Text(
                     text = metrics,
                     color = Color(0xFFB6BECB),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (meta.projectNote.isNotBlank() && meta.style == StampStyle.STANDARD_PILL) {
+                Text(
+                    text = meta.projectNote.trim(),
+                    color = Color(0xFFFDE68A),
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

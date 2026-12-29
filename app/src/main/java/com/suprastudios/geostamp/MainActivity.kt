@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.graphics.PorterDuff
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.widget.Toast
@@ -21,6 +23,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
@@ -30,6 +34,8 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.ExperimentalPersistentRecording
@@ -83,17 +89,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -116,13 +126,19 @@ import com.suprastudios.geostamp.ui.MetadataEditorSheet
 import com.suprastudios.geostamp.ui.StampSettingsSheet
 import com.suprastudios.geostamp.ui.WelcomeOverlay
 import com.suprastudios.geostamp.watermark.StampRenderer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
+
+    private val volumeShutterRef = AtomicReference<(() -> Unit)?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -134,17 +150,33 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            GeoStampApp()
+            GeoStampApp(onBindVolumeShutter = { action -> volumeShutterRef.set(action) })
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val action = volumeShutterRef.get()
+            if (action != null) {
+                if (event == null || event.repeatCount == 0) {
+                    action.invoke()
+                }
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 
-@OptIn(ExperimentalPersistentRecording::class)
+@OptIn(ExperimentalPersistentRecording::class, ExperimentalCamera2Interop::class)
 @SuppressLint("MissingPermission", "ClickableViewAccessibility")
 @Composable
-private fun GeoStampApp() {
+private fun GeoStampApp(
+    onBindVolumeShutter: ((() -> Unit)?) -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val prefs = remember { PrefsStore(context) }
 
     var showWelcome by remember { mutableStateOf(true) }
@@ -153,16 +185,59 @@ private fun GeoStampApp() {
     var micEnabled by remember { mutableStateOf(true) }
     var metadata by remember { mutableStateOf(prefs.loadInitialMetadata()) }
     var recentPlaces by remember { mutableStateOf(prefs.getRecentPlaces()) }
+    var rollDegrees by remember { mutableFloatStateOf(0f) }
 
     var showEditorSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var importedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
 
+    // 1. Single Photo Import Picker (WYSIWYG Studio)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) importedPhotoUri = uri
+    }
+
+    // 2. Batch Multi-Photo Import Picker (Up to 30 photos stamped in 1 go)
+    val batchImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(30)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val snap = metadata
+            Toast.makeText(context, "Stamping ${uris.size} photos...", Toast.LENGTH_SHORT).show()
+            scope.launch(Dispatchers.IO) {
+                var savedCount = 0
+                uris.forEachIndexed { idx, u ->
+                    if (MediaStorageManager.saveStampedImportedPhoto(context, u, snap, batchIndex = idx + 1) != null) {
+                        savedCount++
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Saved $savedCount/${uris.size} GPS-tagged photos", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    // 3. Offline A4 PDF Site Report Picker (Up to 20 photos -> Downloads/GeoStamp)
+    val pdfReportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(20)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val snap = metadata
+            Toast.makeText(context, "Generating offline A4 PDF report...", Toast.LENGTH_SHORT).show()
+            scope.launch(Dispatchers.IO) {
+                val pdfUri = MediaStorageManager.exportOfflinePdfReport(context, uris, snap)
+                withContext(Dispatchers.Main) {
+                    if (pdfUri != null) {
+                        Toast.makeText(context, "PDF Report saved to Downloads/GeoStamp", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(context, "Failed to create PDF report", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
     }
 
     var hasCameraPermission by remember {
@@ -202,7 +277,6 @@ private fun GeoStampApp() {
         if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
     }
 
-    // Live 1-second clock tick for the preview pill when live time is active
     var clockTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(metadata.useCustomTime) {
         while (!metadata.useCustomTime) {
@@ -211,7 +285,6 @@ private fun GeoStampApp() {
         }
     }
 
-    // Auto-hide tap-to-focus ring after 900ms
     LaunchedEffect(focusTapOffset) {
         if (focusTapOffset != null) {
             delay(900L)
@@ -240,6 +313,9 @@ private fun GeoStampApp() {
             },
             onBearingUpdate = { deg ->
                 metadata = metadata.copy(bearingDegrees = deg)
+            },
+            onRollUpdate = { roll ->
+                rollDegrees = roll
             }
         )
     }
@@ -264,13 +340,13 @@ private fun GeoStampApp() {
     var recordingSeconds by remember { mutableLongStateOf(0L) }
     var isCapturingPhoto by remember { mutableStateOf(false) }
     var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
+    var lastSavedMime by remember { mutableStateOf("image/*") }
 
     val ioExecutor = remember { Executors.newSingleThreadExecutor() }
     val overlayThread = remember { HandlerThread("GeoStampOverlay").apply { start() } }
     val overlayHandler = remember { Handler(overlayThread.looper) }
     var overlayEffectRef by remember { mutableStateOf<OverlayEffect?>(null) }
 
-    // PreviewView with native Pinch-to-Zoom + Tap-to-Focus
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
@@ -320,6 +396,7 @@ private fun GeoStampApp() {
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
+            onBindVolumeShutter(null)
             runCatching { activeRecording?.stop() }
             runCatching { cameraProvider?.unbindAll() }
             runCatching { overlayEffectRef?.close() }
@@ -335,14 +412,27 @@ private fun GeoStampApp() {
         selectedRearLens
     }
 
-    // Mode-Split CameraX Binding:
-    // - PHOTO mode: Preview + ImageCapture only (max resolution, zero StreamSharing crashes across all OEMs)
-    // - VIDEO mode: Preview + VideoCapture + OverlayEffect (real-time GPS stamp burn-in + persistent recording)
-    LaunchedEffect(cameraProvider, hasCameraPermission, captureMode, isFrontSelected, selectedRearLens.physicalCameraId) {
+    LaunchedEffect(
+        cameraProvider,
+        hasCameraPermission,
+        captureMode,
+        isFrontSelected,
+        selectedRearLens.physicalCameraId,
+        metadata.antibanding50Hz
+    ) {
         val provider = cameraProvider ?: return@LaunchedEffect
         if (!hasCameraPermission) return@LaunchedEffect
 
-        val preview = Preview.Builder().build().also {
+        val antibandMode = if (metadata.antibanding50Hz) {
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
+        } else {
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
+        }
+
+        val previewBuilder = Preview.Builder()
+        Camera2Interop.Extender(previewBuilder)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, antibandMode)
+        val preview = previewBuilder.build().also {
             it.surfaceProvider = previewView.surfaceProvider
         }
 
@@ -352,10 +442,17 @@ private fun GeoStampApp() {
             runCatching { overlayEffectRef?.close() }
             overlayEffectRef = null
 
-            val imgCap = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                .setFlashMode(flashMode)
+            val resSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                 .build()
+            val imgBuilder = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(100)
+                .setResolutionSelector(resSelector)
+                .setFlashMode(flashMode)
+            Camera2Interop.Extender(imgBuilder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, antibandMode)
+            val imgCap = imgBuilder.build()
             imageCapture = imgCap
 
             val groupBuilder = UseCaseGroup.Builder()
@@ -451,6 +548,110 @@ private fun GeoStampApp() {
         }
     }
 
+    val triggerShutter: () -> Unit = {
+        if (captureMode == CaptureMode.PHOTO) {
+            val cap = imageCapture
+            if (cap != null && !isCapturingPhoto) {
+                isCapturingPhoto = true
+                val snapMeta = metadata
+                cap.takePicture(
+                    ioExecutor,
+                    object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onCaptureSuccess(image: ImageProxy) {
+                            val bytes = try {
+                                val buf = image.planes[0].buffer
+                                ByteArray(buf.remaining()).also { buf.get(it) }
+                            } finally {
+                                image.close()
+                            }
+                            val saved = MediaStorageManager.saveStampedPhoto(context, bytes, snapMeta)
+                            ContextCompat.getMainExecutor(context).execute {
+                                isCapturingPhoto = false
+                                if (saved != null) {
+                                    lastSavedUri = saved.uri
+                                    lastSavedMime = if (snapMeta.losslessPng && snapMeta.targetSizeKb == null) "image/png" else "image/jpeg"
+                                    Toast.makeText(context, "GPS-tagged photo saved (${saved.sizeKb} KB)", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Failed to save photo", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            ContextCompat.getMainExecutor(context).execute {
+                                isCapturingPhoto = false
+                                Toast.makeText(context, "Capture error", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+            }
+        } else {
+            if (isRecording) {
+                activeRecording?.stop()
+                activeRecording = null
+                activeCamera?.cameraControl?.enableTorch(false)
+            } else {
+                val vidCap = videoCapture
+                if (vidCap != null) {
+                    val snapMeta = metadata
+                    val outputOptions = MediaStoreOutputOptions.Builder(
+                        context.contentResolver,
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    )
+                        .setContentValues(MediaStorageManager.buildVideoContentValues(snapMeta.effectiveTimestampMs()))
+                        .apply {
+                            MediaStorageManager.buildLocationForMetadata(snapMeta)?.let { setLocation(it) }
+                        }
+                        .build()
+
+                    var pending = vidCap.output.prepareRecording(context, outputOptions)
+                        .asPersistentRecording()
+                    if (hasAudioPermission && micEnabled) {
+                        pending = pending.withAudioEnabled()
+                    }
+                    if (flashMode == ImageCapture.FLASH_MODE_ON) {
+                        activeCamera?.cameraControl?.enableTorch(true)
+                    }
+
+                    activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                        when (event) {
+                            is VideoRecordEvent.Start -> {
+                                isRecording = true
+                                isPaused = false
+                                recordingSeconds = 0L
+                            }
+                            is VideoRecordEvent.Pause -> isPaused = true
+                            is VideoRecordEvent.Resume -> isPaused = false
+                            is VideoRecordEvent.Status -> {
+                                recordingSeconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                            }
+                            is VideoRecordEvent.Finalize -> {
+                                isRecording = false
+                                isPaused = false
+                                activeRecording = null
+                                activeCamera?.cameraControl?.enableTorch(false)
+                                if (!event.hasError()) {
+                                    lastSavedUri = event.outputResults.outputUri
+                                    lastSavedMime = "video/mp4"
+                                    Toast.makeText(context, "GPS-tagged video saved", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Video recording error", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bind hardware Volume Up/Down shutter only when viewfinder is unobstructed
+    LaunchedEffect(showEditorSheet, showSettingsSheet, importedPhotoUri, showWelcome, captureMode, isRecording, isCapturingPhoto, metadata) {
+        val unobstructed = !showEditorSheet && !showSettingsSheet && importedPhotoUri == null && !showWelcome
+        onBindVolumeShutter(if (unobstructed) triggerShutter else null)
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0B0C0E))) {
         if (hasCameraPermission) {
             AndroidView(
@@ -474,6 +675,38 @@ private fun GeoStampApp() {
             }
         }
 
+        // Optional 3x3 Rule-of-Thirds Composition Grid
+        if (metadata.showGrid && hasCameraPermission) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val lineColor = Color.White.copy(alpha = 0.22f)
+                val sw = 1.dp.toPx()
+                drawLine(lineColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), sw)
+                drawLine(lineColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), sw)
+                drawLine(lineColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), sw)
+                drawLine(lineColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), sw)
+            }
+        }
+
+        // Live Precision Horizon Spirit Level
+        if (metadata.showHorizonLevel && hasCameraPermission) {
+            val isLevel = abs(rollDegrees) <= 1.5f
+            Canvas(
+                modifier = Modifier
+                    .size(110.dp, 28.dp)
+                    .align(Alignment.Center)
+            ) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val levelColor = if (isLevel) Color(0xFF34D399) else Color.White.copy(alpha = 0.55f)
+                // Reference ticks
+                drawLine(Color.White.copy(alpha = 0.35f), Offset(cx - 46f, cy), Offset(cx - 34f, cy), 2f, StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.35f), Offset(cx + 34f, cy), Offset(cx + 46f, cy), 2f, StrokeCap.Round)
+                rotate(degrees = -rollDegrees, pivot = Offset(cx, cy)) {
+                    drawLine(levelColor, Offset(cx - 26f, cy), Offset(cx + 26f, cy), 3f, StrokeCap.Round)
+                }
+            }
+        }
+
         // Animated Tap-to-Focus Reticle Ring
         focusTapOffset?.let { pt ->
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -491,7 +724,7 @@ private fun GeoStampApp() {
             }
         }
 
-        // Top Bar (Flash, Mic in Video mode, GPS/REC Status, Import Photo, Edit GPS, Settings)
+        // Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -573,12 +806,14 @@ private fun GeoStampApp() {
                     }
                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
                     Spacer(modifier = Modifier.width(6.dp))
+                    val baseStatus = when (metadata.sourceMode) {
+                        CoordSourceMode.LIVE -> if (metadata.hasFix) "LIVE GPS" else "WAITING GPS"
+                        CoordSourceMode.LOCKED -> "GPS LOCKED"
+                        CoordSourceMode.MANUAL -> "MANUAL"
+                    }
+                    val sizeTag = metadata.targetSizeKb?.let { " · ${metadata.targetSizeLabel()}" } ?: ""
                     Text(
-                        text = when (metadata.sourceMode) {
-                            CoordSourceMode.LIVE -> if (metadata.hasFix) "LIVE GPS" else "WAITING GPS"
-                            CoordSourceMode.LOCKED -> "GPS LOCKED"
-                            CoordSourceMode.MANUAL -> "MANUAL"
-                        },
+                        text = "$baseStatus$sizeTag",
                         color = Color.White,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
@@ -688,7 +923,6 @@ private fun GeoStampApp() {
                 }
             }
 
-            // Shutter Row (Gallery or Pause | Shutter | Switch Camera)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -716,7 +950,7 @@ private fun GeoStampApp() {
                         onClick = {
                             val intent = if (lastSavedUri != null) {
                                 Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(lastSavedUri, if (captureMode == CaptureMode.VIDEO) "video/*" else "image/*")
+                                    setDataAndType(lastSavedUri, lastSavedMime)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                             } else {
@@ -748,99 +982,7 @@ private fun GeoStampApp() {
                                 else -> Color(0xFFF4F4F0)
                             }
                         )
-                        .clickable {
-                            if (captureMode == CaptureMode.PHOTO) {
-                                val cap = imageCapture ?: return@clickable
-                                if (isCapturingPhoto) return@clickable
-                                isCapturingPhoto = true
-                                val snapMeta = metadata
-                                cap.takePicture(
-                                    ioExecutor,
-                                    object : ImageCapture.OnImageCapturedCallback() {
-                                        override fun onCaptureSuccess(image: ImageProxy) {
-                                            val bytes = try {
-                                                val buf = image.planes[0].buffer
-                                                ByteArray(buf.remaining()).also { buf.get(it) }
-                                            } finally {
-                                                image.close()
-                                            }
-                                            val saved = MediaStorageManager.saveStampedPhoto(context, bytes, snapMeta)
-                                            ContextCompat.getMainExecutor(context).execute {
-                                                isCapturingPhoto = false
-                                                if (saved != null) {
-                                                    lastSavedUri = saved
-                                                    Toast.makeText(context, "GPS-tagged photo saved", Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    Toast.makeText(context, "Failed to save photo", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                        }
-
-                                        override fun onError(exception: ImageCaptureException) {
-                                            ContextCompat.getMainExecutor(context).execute {
-                                                isCapturingPhoto = false
-                                                Toast.makeText(context, "Capture error", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                )
-                            } else {
-                                if (isRecording) {
-                                    activeRecording?.stop()
-                                    activeRecording = null
-                                    activeCamera?.cameraControl?.enableTorch(false)
-                                } else {
-                                    val vidCap = videoCapture ?: return@clickable
-                                    val snapMeta = metadata
-                                    val outputOptions = MediaStoreOutputOptions.Builder(
-                                        context.contentResolver,
-                                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                                    )
-                                        .setContentValues(MediaStorageManager.buildVideoContentValues(snapMeta.effectiveTimestampMs()))
-                                        .apply {
-                                            MediaStorageManager.buildLocationForMetadata(snapMeta)?.let { setLocation(it) }
-                                        }
-                                        .build()
-
-                                    var pending = vidCap.output.prepareRecording(context, outputOptions)
-                                        .asPersistentRecording()
-                                    if (hasAudioPermission && micEnabled) {
-                                        pending = pending.withAudioEnabled()
-                                    }
-
-                                    if (flashMode == ImageCapture.FLASH_MODE_ON) {
-                                        activeCamera?.cameraControl?.enableTorch(true)
-                                    }
-
-                                    activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
-                                        when (event) {
-                                            is VideoRecordEvent.Start -> {
-                                                isRecording = true
-                                                isPaused = false
-                                                recordingSeconds = 0L
-                                            }
-                                            is VideoRecordEvent.Pause -> isPaused = true
-                                            is VideoRecordEvent.Resume -> isPaused = false
-                                            is VideoRecordEvent.Status -> {
-                                                recordingSeconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
-                                            }
-                                            is VideoRecordEvent.Finalize -> {
-                                                isRecording = false
-                                                isPaused = false
-                                                activeRecording = null
-                                                activeCamera?.cameraControl?.enableTorch(false)
-                                                if (!event.hasError()) {
-                                                    lastSavedUri = event.outputResults.outputUri
-                                                    Toast.makeText(context, "GPS-tagged video saved", Toast.LENGTH_SHORT).show()
-                                                } else {
-                                                    Toast.makeText(context, "Video recording error", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        .clickable { triggerShutter() }
                 )
 
                 IconButton(
@@ -879,6 +1021,16 @@ private fun GeoStampApp() {
                     metadata = updated
                     prefs.savePreferences(updated)
                 },
+                onBatchImportClick = {
+                    batchImportLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onPdfReportClick = {
+                    pdfReportLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
                 onDismiss = { showSettingsSheet = false }
             )
         }
@@ -890,6 +1042,7 @@ private fun GeoStampApp() {
                 recentPlaces = recentPlaces,
                 onSaved = { savedUri, usedPlace ->
                     lastSavedUri = savedUri
+                    lastSavedMime = if (metadata.losslessPng) "image/png" else "image/jpeg"
                     prefs.pushRecentPlace(usedPlace)
                     recentPlaces = prefs.getRecentPlaces()
                     importedPhotoUri = null
